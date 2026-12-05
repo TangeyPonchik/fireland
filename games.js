@@ -69,7 +69,7 @@ pcgamer:'ИГРЫ/Компьютер Геймера.html',
 snakebattle:'ИГРЫ/snakebattle.html',
 // 👇 OVERRIDE 77
 override77:'ИГРЫ/OVERRIDE 77/main.html',
-musibox:'УТИЛИТЫ/Musibox.html',
+musibox:'УТИЛИТЫ/Musibox Pro/main.html',
 fireshop:'УТИЛИТЫ/FireShop.html',
 cpstest:'УТИЛИТЫ/тест cps.html',
 hypercalc: 'УТИЛИТЫ/HYPERCALC.html',
