@@ -33,7 +33,9 @@ function put(img, x, y, hex, a = 255) {
   img.data[i + 3] = a;
 }
 
-// Базовый «шумной» тайл: вариации яркости по пиксельному шуму
+// Базовый «шумной» тайл: вариации яркости по пиксельному шуму.
+// ГПСЧ один и передаётся в extra: создавать внутри rng(seed) второй генератор
+// и по-ошибке брать из него значение значило бы терять шаг последовательности.
 function noisyTile(img, base, seed, variance = 0.14, extra = null) {
   const r = rng(seed);
   for (let y = 0; y < TILE; y++) {
@@ -49,7 +51,6 @@ function noisyTile(img, base, seed, variance = 0.14, extra = null) {
 
 function tileStone(seed) {
   const img = new ImageData(TILE, TILE);
-  const r = rng(seed);
   noisyTile(img, 0x8b8b8b, seed, 0.16, (x, y, hex, rand) => {
     // выдающиеся «пятна» камня
     if (rand() > 0.86) return shade(hex, 0.82);
@@ -61,7 +62,6 @@ function tileStone(seed) {
 
 function tileDirt(seed) {
   const img = new ImageData(TILE, TILE);
-  const r = rng(seed);
   noisyTile(img, 0x8b6b43, seed, 0.15, (x, y, hex, rand) => {
     if (rand() > 0.9) return shade(hex, 0.8);
     if (rand() > 0.88) return shade(hex, 1.14);
@@ -302,7 +302,6 @@ function tileSandstoneTop(seed) {
 // Глина: мягкий голубовато-серый, с редкими пятнами
 function tileClay(seed) {
   const img = new ImageData(TILE, TILE);
-  const r = rng(seed);
   noisyTile(img, 0x9fa4b0, seed, 0.07, (x, y, hex, rand) => {
     if (rand() > 0.92) return shade(hex, 0.94);
     return hex;
@@ -385,7 +384,6 @@ function tileMossyCobble(seed) {
 // Гранит: розовато-серый с крупной крапинкой
 function tileGranite(seed) {
   const img = new ImageData(TILE, TILE);
-  const r = rng(seed);
   noisyTile(img, 0x9d6f63, seed, 0.12, (x, y, hex, rand) => {
     if (rand() > 0.78) return shade(0xb58b7d, 1 + (rand() - 0.5) * 0.2);
     if (rand() > 0.9) return shade(0x7d5a4f, 1 + (rand() - 0.5) * 0.15);
@@ -397,7 +395,6 @@ function tileGranite(seed) {
 // Диорит: светлый с тёмными вкраплениями
 function tileDiorite(seed) {
   const img = new ImageData(TILE, TILE);
-  const r = rng(seed);
   noisyTile(img, 0xc6c6c6, seed, 0.08, (x, y, hex, rand) => {
     if (rand() > 0.8) return shade(0x8f8f8f, 1 + (rand() - 0.5) * 0.18);
     return hex;
@@ -408,7 +405,6 @@ function tileDiorite(seed) {
 // Андезит: средний серый, ровная мелкая зернистость
 function tileAndesite(seed) {
   const img = new ImageData(TILE, TILE);
-  const r = rng(seed);
   noisyTile(img, 0x8a8a8a, seed, 0.09, (x, y, hex, rand) => {
     if (rand() > 0.85) return shade(0x747474, 1 + (rand() - 0.5) * 0.12);
     return hex;
@@ -419,7 +415,6 @@ function tileAndesite(seed) {
 // Обсидиан: почти чёрный с фиолетовым отливом и редкими бликами
 function tileObsidian(seed) {
   const img = new ImageData(TILE, TILE);
-  const r = rng(seed);
   noisyTile(img, 0x1f1626, seed, 0.22, (x, y, hex, rand) => {
     if (rand() > 0.9) return shade(0x4a3a63, 1 + (rand() - 0.5) * 0.3);
     return hex;

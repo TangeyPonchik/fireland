@@ -154,7 +154,7 @@ export function createMenuUI({ onPlay, onApplySettings, onResetSettings, getStat
       const bl = plural(s.blocks, 'вид блоков', 'вида блоков', 'видов блоков');
       const ch = plural(s.chunks, 'чанк', 'чанка', 'чанков');
       st.textContent = `${s.blocks} ${bl}, ${s.tiles} текстур. ` +
-        `${s.chunks} ${ch} загружено. Строк кода: ${s.loc}.`;
+        `${s.chunks} ${ch} загружено.`;
     }
     show(aboutEl);
   }

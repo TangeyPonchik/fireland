@@ -21,9 +21,6 @@ let viewRadius = 6;                  // радиус чанков
 let frameBudgetMs = 6;               // сколько мс на построение чанков за кадр
 let fogMultiplier = 1;               // множитель плотности тумана
 let showItemNameEnabled = true;
-// Строк кода во всех модулях src/. Считается скриптом, а не в рантайме:
-// браузер не может читать свои же исходники синхронно.
-let LOC = 2875;
 
 // ---------- Палитра биомов для оттенков ----------
 const biomeTints = {
@@ -482,9 +479,10 @@ window.addEventListener('keydown', (e) => {
 
 player.onHotbarStep = (dir) => {
   if (inventoryOpen) return;
-  // Если текущий блок выбран из инвентаря и в хотбаре его нет — стартуем с первого слота.
-  const pos = HOTBAR_ITEMS.indexOf(selectedBlockId());
-  setHotbar(pos < 0 ? 0 : pos + dir);
+  // Шагаем от активного слота по кругу. Раньше позиция бралась из HOTBAR_ITEMS,
+  // и если в слоте лежал строительный блок, которого там нет, indexOf давал -1
+  // и колесо сбрасывало выбор на первый слот.
+  setHotbar(activeSlot + dir);
 };
 
 // ---------- Меню / пауза ----------
@@ -521,14 +519,25 @@ btnResume.addEventListener('click', startPlaying);
 player.onLockChange = (locked) => {
   player.setCursorHidden(locked || player.rawFallback);
   const hint = document.getElementById('lock-hint');
-  if (!locked && hint) {
+  if (!hint) return;
+  if (locked) {
+    // Захват вернулся — подсказка больше не нужна
+    hint.classList.add('hidden');
+    clearTimeout(hint._t);
+    return;
+  }
+  // Пока идёт повторная попытка захвата (следующий кадр), не мечемся с текстом:
+  // показываем подсказку только если захвата так и нет.
+  clearTimeout(hint._t);
+  hint._t = setTimeout(() => {
+    if (document.pointerLockElement === renderer.domElement) return;
     hint.textContent = player.rawFallback
       ? 'Мышь не захвачена браузером — обзор работает мышью без захвата. Esc — пауза.'
       : 'Кликните по игре, чтобы вернуть захват мыши';
     hint.classList.remove('hidden');
-    clearTimeout(hint._t);
-    hint._t = setTimeout(() => hint.classList.add('hidden'), 4000);
-  }
+    clearTimeout(hint._tHide);
+    hint._tHide = setTimeout(() => hint.classList.add('hidden'), 4000);
+  }, 120);
 };
 
 btnSave.addEventListener('click', () => {
@@ -571,6 +580,9 @@ function findSpawn() {
 // Мир строится по нажатию «Играть», а не при загрузке страницы.
 // Генерация идёт порциями по кадрам, чтобы браузер не замерзал:
 // 113 чанков разом блокировали главный поток на секунды.
+// Объявлены ДО обработчиков клавиш выше: те читают worldStarted, а let-
+// объявление ниже попадает в TDZ и роняет обработчик, если строка не успела
+// выполниться.
 let worldStarted = false;
 let starting = false;
 
@@ -595,7 +607,8 @@ async function boot(onProgress) {
     done++;
     // порции мелкие: один чанк ~10 мс, чтобы прогресс-бар реально двигался
     if (done % 4 === 0) {
-      onProgress?.(done / total * 0.7, `Генерация рельефа… ${done}/${total}`);
+      // total может быть 0 (чанки уже в памяти) — иначе на прогресс-бар уходит NaN
+      onProgress?.(total ? done / total * 0.7 : 0, `Генерация рельефа… ${done}/${total}`);
       await yieldFrame();
     }
   }
@@ -611,7 +624,9 @@ async function boot(onProgress) {
     if (!c) continue;
     chunkMeshesFor(scene, world, c, materials, atlas, biomeTints);
     built++;
-    onProgress?.(0.7 + built / near.length * 0.28, `Построение геометрии… ${built}/${near.length}`);
+    if (near.length) {
+      onProgress?.(0.7 + built / near.length * 0.28, `Построение геометрии… ${built}/${near.length}`);
+    }
     await yieldFrame();
   }
 
@@ -718,12 +733,12 @@ function frame() {
   acc += dt; frames++;
   if (acc >= 0.5) {
     fps = Math.round(frames / acc); acc = 0; frames = 0;
-    const modе = player.flying ? 'полёт' : (player.onGround ? 'земля' : 'воздух');
+    const mode = player.flying ? 'полёт' : (player.onGround ? 'земля' : 'воздух');
     statsEl.textContent =
       `Carbocraft · seed ${SEED}\n` +
       `FPS ${fps}   чанков ${world.chunks.size}\n` +
       `X ${player.pos.x.toFixed(1)}  Y ${player.pos.y.toFixed(1)}  Z ${player.pos.z.toFixed(1)}\n` +
-      `${modе}   блок: ${BLOCKS[selectedBlockId()].name}`;
+      `${mode}   блок: ${BLOCKS[selectedBlockId()].name}`;
   }
 
   requestAnimationFrame(frame);
@@ -858,7 +873,6 @@ const ui = createMenuUI({
     blocks: Object.keys(BLOCKS).length - 1, // без воздуха
     tiles: Object.keys(TILES).length,
     chunks: world.chunks.size,
-    loc: LOC,
     playing: worldStarted,
   }),
 });
