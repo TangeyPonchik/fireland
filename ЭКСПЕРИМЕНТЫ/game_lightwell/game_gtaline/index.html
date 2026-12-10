@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>GTA VIBE LINE — Ночной Город</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="view"></canvas>
+
+<!-- HUD -->
+<div id="hud" class="hidden">
+  <div class="hud-center"><div id="hpPips" class="hp-pips"></div></div>
+  <div class="hud-money"><span id="cash">$0</span><small id="rank">Пешеход</small></div>
+  <div class="hud-hero">
+    <div class="hp"><div id="hpFill"></div></div>
+    <div class="wanted" id="wanted"></div>
+  </div>
+  <div class="hud-south">
+    <div class="radio" id="radio">RADIO · Vibe FM</div>
+    <div class="heat" id="heat"></div>
+  </div>
+  <div class="toast" id="toast"></div>
+  <div class="prompt hidden" id="prompt"></div>
+</div>
+
+<!-- Title -->
+<div id="screen-title" class="screen">
+  <div class="menu-wrap">
+    <div class="logo">GTA<em>VIBE LINE</em></div>
+    <p class="tagline">Ночной город. Пустой бак. Полный багажник амбиций.</p>
+    <button class="btn-primary" id="startBtn">НАЧАТЬ <span class="kbd">ENTER</span></button>
+    <button class="btn-ghost" id="continueBtn">ПРОДОЛЖИТЬ</button>
+    <div class="save-line" id="saveLine"></div>
+    <div class="controls-grid">
+      <div><span class="k">WASD / стрелки</span><span class="v">движение · поворот и газ</span></div>
+      <div><span class="k">F</span><span class="v">сесть / выйти из машины</span></div>
+      <div><span class="k">SPACE</span><span class="v">удар (пешком) · буст (за рулём)</span></div>
+      <div><span class="k">P</span><span class="v">телефон · миссии</span></div>
+      <div><span class="k">R</span><span class="v">радио</span></div>
+      <div><span class="k">ESC</span><span class="v">пауза</span></div>
+    </div>
+  </div>
+</div>
+
+<div id="screen-pause" class="screen hidden">
+  <div class="menu-wrap small">
+    <h2>ПАУЗА</h2>
+    <button class="btn-primary" id="resumeBtn">ПРОДОЛЖИТЬ <span class="kbd">ESC</span></button>
+    <button class="btn-ghost" id="saveQuitBtn">СОХРАНИТЬ И ВЫЙТИ</button>
+  </div>
+</div>
+
+<div id="screen-busted" class="screen hidden">
+  <div class="menu-wrap small">
+    <h2 class="busted-title">ВАС АРЕСТОВАЛИ</h2>
+    <p class="tagline" id="bustedLine"></p>
+    <button class="btn-primary" id="retryBtn">ЕЩЁ РАЗ <span class="kbd">ENTER</span></button>
+    <button class="btn-ghost" id="menuBtn">в меню</button>
+  </div>
+</div>
+
+<div id="phone" class="phone hidden">
+  <div class="phone-notch"></div>
+  <div class="phone-tabbar">
+    <button class="ptab on" data-tab="missions">Миссии</button>
+    <button class="ptab" data-tab="map">Карта</button>
+    <button class="ptab" data-tab="stats">Статы</button>
+  </div>
+  <div class="phone-screen" id="phoneScreen"></div>
+</div>
+
+<script src="engine.js"></script>
+<script src="world.js"></script>
+<script src="player-car.js"></script>
+<script src="audio.js"></script>
+<script src="game.js"></script>
+</body>
+</html>

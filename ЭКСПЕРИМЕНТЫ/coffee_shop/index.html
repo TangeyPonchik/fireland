@@ -1,0 +1,454 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Кофейня «МОККО» — пиксельный симулятор бариста</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=VT323&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+  <!-- ================= ПЕРЕМЕННЫЕ ДЛЯ ЗЕРНА КОФЕ ================= -->
+  <svg class="svg-defs" width="0" height="0" aria-hidden="true">
+    <defs>
+      <g id="bean-shape">
+        <ellipse cx="0" cy="0" rx="14" ry="9" transform="rotate(-30)"/>
+        <path d="M -11,6.5 Q 0,0 11,-6.5" />
+      </g>
+    </defs>
+  </svg>
+
+  <!-- ================= КОРПУС ================= -->
+  <div id="fx-layer" aria-hidden="true"></div>
+  <div id="app">
+    <div id="steam-layer" aria-hidden="true"></div>
+    <div class="lane-light" aria-hidden="true"></div>
+
+    <!-- ---------- HUD ---------- -->
+    <header id="hud">
+      <div class="hud-left">
+        <div class="hud-item hud-day">
+          <span class="hud-label">День</span>
+          <span class="hud-value" id="hud-day">1</span>
+          <span class="hud-sub" id="hud-clock">09:00</span>
+          <div class="rep-bar" title="Репутация кофейни">
+            <div class="rep-fill" id="rep-fill"></div>
+            <span class="rep-text" id="rep-text">0</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="hud-right">
+        <div class="hud-item">
+          <span class="hud-label">Касса</span>
+          <span class="hud-value money" id="hud-money">0 ₽</span>
+        </div>
+        <div class="hud-item hud-weather" id="hud-weather" title="Погода / поток гостей">
+          <span class="hud-label">Поток</span>
+          <span class="hud-value" id="hud-traffic">×1.0</span>
+        </div>
+        <div class="hud-buttons">
+          <button class="icon-btn" id="btn-stats" title="Статистика и улучшения (S)">📊</button>
+          <button class="icon-btn" id="btn-menu" title="Меню (Esc)">☰</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- ---------- СЦЕНА ---------- -->
+    <main id="scene">
+
+      <!-- Стойка/касса -->
+      <section id="counter" class="panel counter">
+        <div class="panel-head">
+          <span class="panel-icon">🧾</span>
+          <h2>Касса</h2>
+        </div>
+        <div id="counter-slot" class="counter-slot">
+          <div class="idle-hint" id="counter-hint">Здесь появится заказ</div>
+        </div>
+        <!-- Пиксельный уголок: полки с банками, когда нет гостя -->
+        <div class="shelf counter-shelf" id="counter-shelf" aria-hidden="true">
+          <div class="jar"><span class="jar-lid j-bean"></span><span class="jar-body">🍒</span></div>
+          <div class="jar"><span class="jar-lid j-brown"></span><span class="jar-body">🫙</span></div>
+          <div class="jar"><span class="jar-lid j-cream"></span><span class="jar-body">🍬</span></div>
+          <div class="plant">🪴</div>
+          <div class="shelf-board"></div>
+        </div>
+      </section>
+
+      <!-- Центральная зона: выбранный гостей стакан и станции -->
+      <section id="bench" class="panel bench">
+        <div class="panel-head">
+          <span class="panel-icon">☕</span>
+          <h2>Рабочая зона</h2>
+          <span class="bench-hint" id="bench-hint">Кликай по станциям и вари кофе</span>
+        </div>
+
+        <div id="cup-holder" class="cup-holder">
+          <!-- Пустая чашка: фиксированное место, подпись сбоку -->
+          <div class="cup-stage" id="cup-stage">
+            <div class="cup-ghost" id="cup-ghost">
+              <div class="ghost-icon">🥤</div>
+            </div>
+            <div class="cup-empty-label" id="cup-empty">
+              <div class="cup-empty-text">Пустая чашка</div>
+              <div class="cup-empty-sub">Начни с зерна — станция 1</div>
+            </div>
+          </div>
+
+          <!-- Пустая чашка: вид сверху -->
+          <div class="cview cup" id="cup-view" hidden>
+            <div class="cup-saucer"></div>
+            <div class="cup-handle"></div>
+            <div class="cup-wall"><div class="cup-liquid" id="cup-liquid"></div></div>
+            <div class="cup-foam" id="cup-foam" hidden><span></span></div>
+            <div class="cup-steam" id="cup-steam" hidden></div>
+            <div class="cup-rim"></div>
+          </div>
+
+          <!-- Латте-арт: вид сверху -->
+          <svg class="cview latte" id="latte-view" viewBox="0 0 200 200" hidden>
+            <defs>
+              <radialGradient id="latteBg" cx="42%" cy="38%" r="70%">
+                <stop offset="0" stop-color="#f6e3c5"/>
+                <stop offset="55%" stop-color="#e9cba2"/>
+                <stop offset="100%" stop-color="#cf9f68"/>
+              </radialGradient>
+              <radialGradient id="latteRing" cx="50%" cy="50%" r="50%">
+                <stop offset="80%" stop-color="#f2dfc2"/>
+                <stop offset="100%" stop-color="#c99a62"/>
+              </radialGradient>
+            </defs>
+            <g id="latte-draw"></g>
+          </svg>
+          <div class="latte-label" id="latte-label" hidden></div>
+
+          <!-- Глазурь -->
+          <div class="cview drizzle" id="drizzle-view" hidden>
+            <svg viewBox="0 0 200 200">
+              <g id="drizzle-draw"></g>
+            </svg>
+          </div>
+
+          <!-- Мокрый стакан: вид сверху -->
+          <svg class="cview iced" id="iced-view" viewBox="0 0 200 200" hidden>
+            <defs>
+              <radialGradient id="icedBg" cx="40%" cy="35%" r="75%">
+                <stop offset="0" stop-color="#a07852"/>
+                <stop offset="100%" stop-color="#6a4428"/>
+              </radialGradient>
+            </defs>
+            <circle cx="100" cy="100" r="96" fill="rgba(210,235,240,.22)"/>
+            <circle cx="100" cy="100" r="82" fill="url(#icedBg)"/>
+            <g id="iced-draw"></g>
+            <circle cx="100" cy="100" r="96" fill="none" stroke="rgba(255,255,255,.45)" stroke-width="7"/>
+          </svg>
+          <div class="iced-label" id="iced-label" hidden>Кола</div>
+          <div class="iced-bubbles" id="iced-bubbles" hidden><i></i><i></i><i></i><i></i><i></i></div>
+
+          <!-- Стикер сахара -->
+          <div class="sugar-sticker" id="sugar-sticker" hidden>0 сахара</div>
+        </div>
+
+        <!-- Пиксельные полки и декор -->
+        <div class="shelf bench-shelf bench-shelf-left" aria-hidden="true">
+          <div class="jar"><span class="jar-lid j-cream"></span><span class="jar-body">🫙</span></div>
+          <div class="bottle">🍶</div>
+          <div class="shelf-board"></div>
+        </div>
+        <div class="shelf bench-shelf bench-shelf-right" aria-hidden="true">
+          <div class="bottle">🍯</div>
+          <div class="jar"><span class="jar-lid j-brown"></span><span class="jar-body">🍫</span></div>
+          <div class="shelf-board"></div>
+        </div>
+
+        <!-- Станции -->
+        <div class="stations" id="stations">
+          <button class="station" data-station="bean" title="Загрузка зерна (1)">
+            <span class="st-num">1</span>
+            <span class="st-art">🍒</span>
+            <span class="st-name">Зерно</span>
+          </button>
+          <button class="station" data-station="grind" title="Кофемолка (2)">
+            <span class="st-num">2</span>
+            <span class="st-art">⚙️</span>
+            <span class="st-name">Помол</span>
+          </button>
+          <button class="station" data-station="extract" title="Экстракция (3)">
+            <span class="st-num">3</span>
+            <span class="st-art">💧</span>
+            <span class="st-name">Экстракция</span>
+            <button class="latte-btn" id="art-btn" title="Латте-арт" hidden>🎨</button>
+          </button>
+          <button class="station" data-station="milk" title="Молоко (4)">
+            <span class="st-num">4</span>
+            <span class="st-art">🥛</span>
+            <span class="st-name">Молоко</span>
+          </button>
+          <button class="station" data-station="pour" title="Взбить и влить (5)">
+            <span class="st-num">5</span>
+            <span class="st-art">🫗</span>
+            <span class="st-name">Влить</span>
+          </button>
+          <button class="station" data-station="ice" title="Лёд и газировка (6)">
+            <span class="st-num">6</span>
+            <span class="st-art">🧊</span>
+            <span class="st-name">Холод</span>
+          </button>
+          <button class="station" data-station="syrup" title="Сироп (7)">
+            <span class="st-num">7</span>
+            <span class="st-art">🍯</span>
+            <span class="st-name">Сироп</span>
+          </button>
+          <button class="station" data-station="drizzle" title="Глазурь (8)">
+            <span class="st-num">8</span>
+            <span class="st-art">🍫</span>
+            <span class="st-name">Глазурь</span>
+          </button>
+        </div>
+
+        <!-- Прогресс и доступные действия -->
+        <div class="bench-bottom">
+          <div class="progress-wrap">
+            <div class="progress-track" id="progress-track">
+              <div class="progress-fill" id="progress-fill"></div>
+              <div class="progress-zone" id="progress-zone"></div>
+              <div class="progress-marker" id="progress-marker"></div>
+            </div>
+            <div class="progress-label" id="progress-label">Станция: —</div>
+          </div>
+          <div class="actions" id="actions"></div>
+          <div class="cup-tags" id="cup-tags"></div>
+        </div>
+      </section>
+    </main>
+
+    <!-- ---------- НИЖНИЕ КНОПКИ ---------- -->
+    <footer id="footer">
+      <button class="big-btn primary" id="btn-serve" disabled>🍵 Отдать заказ</button>
+      <button class="big-btn" id="btn-dump" disabled>🗑 Вылить</button>
+      <button class="big-btn ghost" id="toggle-tips">💡 Подсказка</button>
+    </footer>
+
+    <div id="tip-box" class="tip-box" hidden></div>
+    <div id="toasts" class="toasts"></div>
+  </div>
+
+  <!-- ================= ОБУЧЕНИЕ: ПАНЕЛЬ ШАГА ================= -->
+  <div id="tutorial" class="tutorial" hidden>
+    <div class="tut-bubble">
+      <div class="tut-icon" id="tut-icon">👋</div>
+      <div class="tut-body">
+        <div class="tut-step" id="tut-step">ШАГ 1 / 6</div>
+        <div class="tut-text" id="tut-text">Добро пожаловать в «Мокко»!</div>
+      </div>
+      <div class="tut-buttons">
+        <button class="tut-skip" id="tut-skip">Пропустить</button>
+        <button class="tut-next" id="tut-next" hidden>Дальше →</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= ОБУЧЕНИЕ: ЗАТЕМНЕНИЕ С ПРОРЕЗЬЮ ================= -->
+  <div id="tut-shade" class="tut-shade" hidden></div>
+
+  <!-- ================= ОБУЧЕНИЕ: ПРИВЕТСТВИЕ ================= -->
+  <div id="tut-welcome" class="screen">
+    <div class="modal-card tut-welcome-card">
+      <div class="tut-welcome-emoji">☕</div>
+      <h2 class="modal-title">Твой первый день</h2>
+      <div class="tut-steps-list">
+        <div class="tut-li"><b>1</b> Смотри заказ гостя на кассе: напиток, крепость, молоко, сахар.</div>
+        <div class="tut-li"><b>2</b> Вари по шагам: зерно → помол → экстракция → молоко → влить.</div>
+        <div class="tut-li"><b>3</b> На станциях тебя ведёт зелёная зона.</div>
+        <div class="tut-li"><b>4</b> Отдай заказ — получишь звёзды и чаевые.</div>
+      </div>
+      <div class="modal-buttons">
+        <button class="big-btn ghost" id="tut-welcome-skip">Пропустить обучение</button>
+        <button class="big-btn primary" id="tut-welcome-start">Показать, как играть →</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= СТАРТОВЫЙ ЭКРАН ================= -->
+  <div class="screen" id="screen-start">
+    <div class="start-card">
+      <div class="logo">
+        <div class="logo-bean">☕</div>
+        <h1>Кофейня <span>«МОККО»</span></h1>
+        <p class="tagline">Симулятор бариста · 5 смен · кофе, который не терпит спешки</p>
+      </div>
+      <div class="start-stats">
+        <div class="stat"><b id="st-start-day">1</b><span>День</span></div>
+        <div class="stat"><b id="st-start-money">300 ₽</b><span>В кассе</span></div>
+        <div class="stat"><b id="st-start-records">0</b><span>Рекордов в книге</span></div>
+      </div>
+      <div class="start-buttons">
+        <button class="big-btn primary" id="btn-start">▶ Открыть смену</button>
+        <button class="big-btn hidden" id="btn-continue">Продолжить (день <span id="cont-day">1</span>)</button>
+        <button class="big-btn ghost hidden" id="btn-restart">↺ Новая игра</button>
+      </div>
+      <div class="start-howto">
+        <div class="howto-col">
+          <h3>Как варить</h3>
+          <ol>
+            <li>Посмотри заказ гостя на кассе.</li>
+            <li>Зерно → Помол: останови стрелку в зелёной зоне.</li>
+            <li>Экстракция → Молоко: дави коротко, держи идеально.</li>
+            <li>Влить молоко (клик = простое, свайп-заливка = латте-арт) и доп. ингредиенты.</li>
+            <li>Отдай заказ и получи чаевые за качество.</li>
+          </ol>
+        </div>
+        <div class="howto-col">
+          <h3>Управление</h3>
+          <p><kbd>1</kbd> … <kbd>8</kbd> — станции</p>
+          <p><kbd>Space</kbd> — действие на станции</p>
+          <p><kbd>Enter</kbd> — отдать заказ</p>
+          <p><kbd>Esc</kbd> — меню</p>
+          <p class="muted">Мышь и тачфул работают тоже.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= КОНЕЦ ДНЯ ================= -->
+  <div class="screen" id="screen-dayend">
+    <div class="modal-card">
+      <div class="ribbon">Смена закрыта</div>
+      <h2 class="modal-title" id="end-title">День 1</h2>
+      <div class="end-summary">
+        <div class="end-row"><span>Заработано</span><b id="end-revenue">0 ₽</b></div>
+        <div class="end-row"><span>Чаевые</span><b id="end-tips">0 ₽</b></div>
+        <div class="end-row"><span>Расходы</span><b class="neg" id="end-costs">0 ₽</b></div>
+        <div class="end-row total"><span>Итого в кассе</span><b id="end-total">0 ₽</b></div>
+        <div class="end-row"><span>Гостей обслужено</span><b id="end-guests">0</b></div>
+        <div class="end-row"><span>Средняя оценка</span><b id="end-rating">—</b></div>
+        <div class="end-row"><span>Репутация</span><b id="end-rep">0</b></div>
+      </div>
+      <div class="goal-result" id="goal-result"></div>
+      <div class="modal-buttons">
+        <button class="big-btn ghost" id="btn-open-stats">📊 Улучшения</button>
+        <button class="big-btn primary" id="btn-next-day">Следующий день →</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= КОНЕЦ ИГРЫ ================= -->
+  <div class="screen" id="screen-gameover">
+    <div class="modal-card dark">
+      <div class="ribbon red">Кошмар владельца</div>
+      <h2 class="modal-title">Кофейня закрыта</h2>
+      <p class="modal-text" id="go-reason">Касса ушла в глубокий минус. Аренда не ждёт.</p>
+      <p class="modal-text muted">Итог: <b id="go-days">0</b> дней, <b id="go-records">0</b> рекордов, касса <b id="go-money">0 ₽</b>.</p>
+      <div class="modal-buttons">
+        <button class="big-btn primary" id="btn-go-restart">↺ Начать заново</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= ФИНАЛ ================= -->
+  <div class="screen" id="screen-winner">
+    <div class="modal-card gold">
+      <div class="big-emoji">🏆</div>
+      <h2 class="modal-title">«Мокко» теперь легенда</h2>
+      <p class="modal-text" id="win-text">Пять смен позади, а очередь всё не кончается.</p>
+      <div class="win-stats">
+        <div class="stat"><b id="win-money">0 ₽</b><span>Итог в кассе</span></div>
+        <div class="stat"><b id="win-records">0</b><span>Записей в книге</span></div>
+        <div class="stat"><b id="win-score">0</b><span>Итоговые очки</span></div>
+      </div>
+      <div class="win-log" id="win-log"></div>
+      <div class="modal-buttons">
+        <button class="big-btn primary" id="btn-win-restart">↺ Сыграть ещё раз</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= МАСТЕРСКИЕ ================= -->
+  <div class="screen" id="screen-mixer">
+    <div class="modal-card wide">
+      <h2 class="modal-title">Латте-арт</h2>
+      <p class="muted">Заливай молоко круговыми движениями. Держи рисунок внутри чашки, не задевай края.</p>
+      <div class="mixer-wrap">
+        <svg id="latte-canvas" viewBox="0 0 300 300"></svg>
+        <div class="mixer-side">
+          <div class="meter"><span>Покрытие</span><b id="mix-cover">0%</b></div>
+          <div class="meter"><span>За краем</span><b id="mix-over">0%</b></div>
+          <div class="sample" id="mix-sample"></div>
+          <div class="muted small">Нужно ≥ 35% покрытия вкусным рисунком.</div>
+        </div>
+      </div>
+      <div class="modal-buttons">
+        <button class="big-btn ghost" id="btn-mix-cancel">Отмена</button>
+        <button class="big-btn primary" id="btn-mix-done">Готово</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="screen" id="screen-drizzle">
+    <div class="modal-card wide">
+      <h2 class="modal-title">Шоколадная глазурь</h2>
+      <p class="muted">Заливай сеточку зигзагами. Держи щедро, но аккуратно — не заливай край.</p>
+      <div class="mixer-wrap">
+        <svg id="drizzle-canvas" viewBox="0 0 300 300"></svg>
+        <div class="mixer-side">
+          <div class="meter"><span>Покрытие</span><b id="drz-cover">0%</b></div>
+          <div class="meter"><span>За краем</span><b id="drz-over">0%</b></div>
+          <div class="muted small">Нужно ≥ 40% покрытия.</div>
+        </div>
+      </div>
+      <div class="modal-buttons">
+        <button class="big-btn ghost" id="btn-drz-cancel">Отмена</button>
+        <button class="big-btn primary" id="btn-drz-done">Готово</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= СТАТИСТИКА ================= -->
+  <div class="screen" id="screen-stats">
+    <div class="modal-card stats-card">
+      <div class="modal-head-row">
+        <h2 class="modal-title">Штаб кофейни</h2>
+        <button class="icon-btn" id="btn-stats-close">✕</button>
+      </div>
+      <div class="stats-grid">
+        <div class="stats-col">
+          <h3>Улучшения</h3>
+          <div id="upgrade-list" class="upgrade-list"></div>
+        </div>
+        <div class="stats-col">
+          <h3>Книга рекордов</h3>
+          <div id="records-list" class="records-list"></div>
+          <h3 class="mt">Меню и цены</h3>
+          <div id="recipe-list" class="recipe-list"></div>
+          <h3 class="mt">Достижения</h3>
+          <div id="ach-list" class="ach-list"></div>
+        </div>
+      </div>
+      <div class="modal-buttons">
+        <button class="big-btn ghost" id="btn-reset-progress">Сбросить прогресс</button>
+        <button class="big-btn primary" id="btn-stats-done">Закрыть</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= МЕНЮ ================= -->
+  <div class="screen" id="screen-menu">
+    <div class="modal-card narrow">
+      <h2 class="modal-title">Пауза</h2>
+      <div class="modal-buttons column">
+        <button class="big-btn primary" id="btn-resume">▶ Продолжить</button>
+        <button class="big-btn" id="btn-sound"><span id="sound-label">🔊 Звук: вкл</span></button>
+        <button class="big-btn ghost" id="btn-menu-stats">📊 Штаб</button>
+        <button class="big-btn danger" id="btn-menu-restart">↺ Новая игра</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="dop.js" defer></script>
+  <script src="main.js" defer></script>
+</body>
+</html>

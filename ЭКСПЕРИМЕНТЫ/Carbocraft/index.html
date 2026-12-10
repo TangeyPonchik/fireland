@@ -1,0 +1,508 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Carbocraft</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%237ec850'/%3E%3Crect x='2' y='2' width='5' height='5' fill='%238b6b43'/%3E%3Crect x='9' y='9' width='5' height='5' fill='%238d8d8d'/%3E%3C/svg%3E">
+<style>
+  :root {
+    color-scheme: dark;
+    --panel: rgba(22, 26, 32, 0.94);
+    --panel-border: rgba(255,255,255,0.13);
+    --slot: rgba(139,139,139,0.28);
+    --text: #f0f0f0;
+    --muted: #a8b2bf;
+    --green: #7ec850;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #0d1117; }
+  body { font-family: "Segoe UI", Roboto, system-ui, sans-serif; user-select: none; }
+  canvas { display: block; }
+
+  /* --- Прицел --- */
+  #crosshair {
+    position: fixed; left: 50%; top: 50%; width: 18px; height: 18px;
+    transform: translate(-50%, -50%); pointer-events: none; z-index: 5;
+    mix-blend-mode: difference;
+  }
+  #crosshair::before, #crosshair::after {
+    content: ""; position: absolute; background: #fff;
+  }
+  #crosshair::before { left: 8px; top: 0; width: 2px; height: 18px; }
+  #crosshair::after { top: 8px; left: 0; height: 2px; width: 18px; }
+
+  /* --- HUD --- */
+  #stats {
+    position: fixed; left: 10px; top: 10px; z-index: 4;
+    font: 12px/1.55 ui-monospace, "Consolas", monospace; color: #eaf0f6;
+    background: rgba(10,14,20,0.55); padding: 8px 11px; border-radius: 8px;
+    white-space: pre; pointer-events: none; text-shadow: 0 1px 2px #000;
+    border: 1px solid rgba(255,255,255,0.07);
+  }
+
+  /* --- Хотбар в стиле Minecraft --- */
+  #hotbar-wrap {
+    position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%);
+    z-index: 4; pointer-events: none;
+  }
+  /* Во время открытого инвентаря хотбар поднимается над ним и ловит клики:
+     туда перетаскивают блоки из инвентаря. */
+  body.inv-open #hotbar-wrap { z-index: 15; pointer-events: auto; }
+  body.inv-open #hotbar { box-shadow: inset 0 0 0 1px rgba(255,255,255,0.12), 0 4px 26px rgba(0,0,0,0.75), 0 0 0 2px rgba(126,200,80,0.45); }
+  #hotbar {
+    display: flex; gap: 3px; padding: 4px;
+    background: rgba(20,20,20,0.55); border: 2px solid rgba(0,0,0,0.55);
+    border-radius: 4px; box-shadow: inset 0 0 0 1px rgba(255,255,255,0.12), 0 4px 16px rgba(0,0,0,0.5);
+  }
+  .slot {
+    width: 48px; height: 48px; position: relative;
+    background: var(--slot);
+    border: 2px solid rgba(0,0,0,0.35);
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,0.10);
+    display: grid; place-items: center; image-rendering: pixelated;
+  }
+  .slot img { width: 34px; height: 34px; image-rendering: pixelated; }
+  .slot .num {
+    position: absolute; left: 3px; top: 0; font-size: 9px; color: rgba(255,255,255,0.55);
+    text-shadow: 1px 1px 0 #000;
+  }
+  .slot.active {
+    border-color: #f5f5f5;
+    box-shadow: inset 0 0 0 1px #fff, 0 0 8px rgba(255,255,255,0.5);
+    transform: scale(1.06);
+  }
+
+  #item-name {
+    position: absolute; bottom: 58px; left: 50%; transform: translateX(-50%);
+    background: rgba(0,0,0,0.55); color: #fff; font-size: 13px; padding: 3px 10px;
+    border-radius: 4px; white-space: nowrap; opacity: 0; transition: opacity .25s;
+  }
+  #item-name.show { opacity: 1; }
+
+  /* --- Оверлеи --- */
+  .screen {
+    position: fixed; inset: 0; z-index: 10; display: grid; place-items: center;
+    background: rgba(8, 12, 18, 0.72); backdrop-filter: blur(4px);
+  }
+  .screen.hidden { display: none; }
+
+  .panel {
+    width: min(560px, 94vw); background: var(--panel);
+    border: 1px solid var(--panel-border); border-radius: 12px;
+    padding: 26px 30px; box-shadow: 0 24px 60px rgba(0,0,0,0.65);
+    color: var(--text);
+  }
+  .title {
+    font-size: 40px; font-weight: 800; letter-spacing: 1px; line-height: 1;
+    text-align: center; margin-bottom: 6px;
+    text-shadow: 0 3px 0 #2f5c1f, 0 6px 18px rgba(0,0,0,0.6);
+  }
+  .title b { color: var(--green); }
+  .subtitle { text-align: center; color: var(--muted); font-size: 13px; margin-bottom: 22px; }
+
+  .btn {
+    display: block; width: 100%; text-align: center; cursor: pointer;
+    padding: 13px 16px; border-radius: 8px; font-size: 16px; font-weight: 700;
+    color: #0c1a08; background: linear-gradient(#8ada5e, #62b03a);
+    border: 1px solid #3f7a24; box-shadow: 0 3px 0 #356a1e, 0 6px 16px rgba(0,0,0,0.4);
+    transition: transform .08s, box-shadow .08s;
+  }
+  .btn:hover { transform: translateY(-1px); }
+  .btn:active { transform: translateY(2px); box-shadow: 0 1px 0 #356a1e; }
+  .btn.secondary {
+    background: rgba(255,255,255,0.08); color: var(--text); border-color: var(--panel-border);
+    box-shadow: none; font-weight: 500; margin-top: 10px;
+  }
+
+  .controls { margin-top: 20px; font-size: 12.5px; color: var(--muted); }
+  .controls table { width: 100%; border-collapse: collapse; }
+  .controls td { padding: 4px 0; }
+  .controls td.k { width: 160px; color: var(--text); }
+  kbd {
+    font: 11px ui-monospace, Consolas, monospace; background: #2a3240;
+    border: 1px solid #3d4757; border-bottom-width: 2px; border-radius: 4px;
+    padding: 1px 5px; color: #dbe6f3; margin-right: 2px;
+  }
+
+  /* ===== Главное меню ===== */
+  #mainmenu { z-index: 20; }
+  .mm-panel { width: min(440px, 94vw); text-align: center; }
+  .mm-panel.wide { width: min(760px, 94vw); text-align: left; max-height: 88vh; display: flex; flex-direction: column; }
+  .mm-logo {
+    font-size: 46px; font-weight: 800; letter-spacing: 1px; line-height: 1.05;
+    text-shadow: 0 3px 0 #2f5c1f, 0 8px 22px rgba(0,0,0,0.65);
+  }
+  .mm-logo b { color: var(--green); }
+  .mm-tag { color: var(--muted); font-size: 13px; margin-top: 6px; }
+  .mm-version {
+    display: inline-block; margin-top: 10px; font: 11px ui-monospace, Consolas, monospace;
+    color: #8ea0b4; background: rgba(255,255,255,0.05); border: 1px solid var(--panel-border);
+    border-radius: 99px; padding: 3px 10px;
+  }
+  .mm-buttons { margin-top: 26px; display: flex; flex-direction: column; gap: 10px; }
+  .mm-btn { font-size: 17px; padding: 15px 16px; }
+  .mm-btn.secondary { margin-top: 0; padding: 12px 16px; font-size: 15px; }
+  .mm-primary { font-size: 19px; padding: 17px 16px; }
+  .mm-foot {
+    margin-top: 22px; padding-top: 14px; border-top: 1px solid var(--panel-border);
+    color: #7f8c9b; font-size: 11.5px;
+  }
+  .mm-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 14px; flex-wrap: wrap; gap: 6px; }
+  .mm-head h2 { font-size: 22px; font-weight: 700; }
+  .mm-head-note { font-size: 11.5px; color: var(--muted); }
+  .mm-actions { display: flex; gap: 10px; margin-top: 16px; flex-shrink: 0; }
+  .btn.small { padding: 10px 14px; font-size: 13.5px; width: auto; flex: 1; }
+
+  /* ===== Вкладки настроек ===== */
+  .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--panel-border); margin-bottom: 4px; flex-wrap: wrap; }
+  .tab {
+    padding: 9px 14px; font-size: 13px; color: var(--muted); cursor: pointer;
+    border: 1px solid transparent; border-bottom: none; border-radius: 7px 7px 0 0;
+    background: transparent; transition: background .12s, color .12s;
+  }
+  .tab:hover { color: var(--text); background: rgba(255,255,255,0.05); }
+  .tab.active {
+    color: var(--text); background: rgba(255,255,255,0.09);
+    border-color: var(--panel-border); font-weight: 600;
+  }
+  .tabs-body { overflow-y: auto; padding: 6px 2px 2px; flex: 1; min-height: 0; }
+
+  .setrow {
+    display: grid; grid-template-columns: 1fr 190px; gap: 14px; align-items: center;
+    padding: 11px 4px; border-bottom: 1px solid rgba(255,255,255,0.06);
+  }
+  .setrow:last-child { border-bottom: none; }
+  .set-label { font-size: 14px; }
+  .set-hint { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+  .set-ctrl { display: flex; align-items: center; gap: 9px; }
+  .set-ctrl input[type=range] {
+    flex: 1; accent-color: var(--green); height: 4px; cursor: pointer; min-width: 0;
+  }
+  .set-val {
+    font: 12px ui-monospace, Consolas, monospace; color: #dfe8f2;
+    min-width: 46px; text-align: right;
+  }
+  .set-ctrl select {
+    width: 100%; padding: 7px 9px; border-radius: 7px; font-size: 13px;
+    background: #222a35; color: var(--text); border: 1px solid var(--panel-border); cursor: pointer;
+  }
+  .switch { position: relative; width: 46px; height: 25px; cursor: pointer; flex-shrink: 0; }
+  .switch input { position: absolute; opacity: 0; width: 0; height: 0; }
+  .switch .track {
+    position: absolute; inset: 0; background: #2a3240; border-radius: 99px;
+    border: 1px solid var(--panel-border); transition: background .15s;
+  }
+  .switch .knob {
+    position: absolute; top: 3px; left: 3px; width: 19px; height: 19px;
+    background: #c7d2dd; border-radius: 50%; transition: transform .15s, background .15s;
+  }
+  .switch input:checked + .track { background: #3f7a24; border-color: #56a032; }
+  .switch input:checked + .track + .knob { transform: translateX(21px); background: #eafbe0; }
+
+  /* ===== Об игре ===== */
+  .about-body { overflow-y: auto; padding-right: 4px; flex: 1; min-height: 0; }
+  .about-lead { font-size: 14px; line-height: 1.65; color: #d8e2ec; margin-bottom: 18px; }
+  .about-lead b { color: var(--green); }
+  .about-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 20px; }
+  .about-card {
+    background: rgba(255,255,255,0.045); border: 1px solid var(--panel-border);
+    border-radius: 9px; padding: 13px 15px;
+  }
+  .ac-title {
+    font-size: 11px; text-transform: uppercase; letter-spacing: .6px;
+    color: var(--green); font-weight: 700; margin-bottom: 7px;
+  }
+  .ac-text { font-size: 12.5px; line-height: 1.6; color: #c9d5e1; }
+  .ac-text b { color: #fff; }
+  .about-tech, .about-detail { margin-bottom: 18px; }
+  .at-title {
+    font-size: 12px; text-transform: uppercase; letter-spacing: .6px;
+    color: #8ea0b4; font-weight: 700; margin-bottom: 9px;
+  }
+  .about-tech ul { list-style: none; padding: 0; }
+  .about-tech li {
+    font-size: 12.5px; line-height: 1.6; color: #c9d5e1; padding: 5px 0 5px 14px;
+    position: relative;
+  }
+  .about-tech li::before { content: "▪"; position: absolute; left: 0; color: var(--green); }
+  .about-tech li b { color: #fff; }
+  .about-keys { width: 100%; border-collapse: collapse; font-size: 12.5px; color: #c9d5e1; }
+  .about-keys td { padding: 4px 0; }
+  .about-keys td:first-child { width: 200px; color: #eaf0f6; }
+
+  @media (max-width: 620px) {
+    .about-cards { grid-template-columns: 1fr; }
+    .setrow { grid-template-columns: 1fr; gap: 6px; }
+    .set-ctrl { width: 100%; }
+  }
+
+  /* --- Инвентарь --- */
+  #inventory { z-index: 11; }
+  /* Панель инвентаря не должна перекрывать хотбар: он остаётся внизу
+     как цель для перетаскивания блоков. */
+  #inventory { place-items: start center; padding-top: 6vh; }
+  .inv-panel { width: min(600px, 94vw); max-height: 74vh; overflow-y: auto; }
+  .inv-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 14px; }
+  .inv-head h2 { font-size: 19px; font-weight: 700; }
+  .inv-head span { font-size: 12px; color: var(--muted); }
+  #inv-grid {
+    display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px;
+  }
+  .inv-cell {
+    aspect-ratio: 1; position: relative; cursor: pointer;
+    background: var(--slot); border: 2px solid rgba(0,0,0,0.35);
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,0.1);
+    display: grid; place-items: center; image-rendering: pixelated;
+    transition: border-color .1s, transform .1s;
+  }
+  .inv-cell img { width: 36px; height: 36px; image-rendering: pixelated; pointer-events: none; }
+  .inv-cell:hover { border-color: #fff; transform: translateY(-1px); z-index: 2; }
+  .inv-cell.selected { border-color: var(--green); }
+  /* Блок уже лежит в хотбаре — помечаем уголком */
+  .inv-cell.in-hotbar { border-color: rgba(126,200,80,0.55); }
+  .inv-cell.in-hotbar::after {
+    content: ""; position: absolute; right: 2px; top: 2px;
+    width: 6px; height: 6px; border-radius: 50%; background: var(--green);
+    box-shadow: 0 0 4px rgba(126,200,80,0.9);
+  }
+  .inv-cell:active { cursor: grabbing; }
+
+  /* Иконка, следующая за курсором при перетаскивании блока в хотбар */
+  #drag-ghost {
+    position: fixed; z-index: 40; pointer-events: none;
+    width: 40px; height: 40px; left: 0; top: 0;
+    display: grid; place-items: center;
+    background: rgba(255,255,255,0.14); border: 2px solid rgba(255,255,255,0.7);
+    border-radius: 6px; box-shadow: 0 4px 14px rgba(0,0,0,0.6);
+    image-rendering: pixelated; opacity: 0.95;
+  }
+  #drag-ghost img { width: 30px; height: 30px; image-rendering: pixelated; }
+  .inv-tip {
+    position: absolute; left: 50%; top: -24px; transform: translateX(-50%);
+    background: rgba(10,14,20,0.95); border: 1px solid var(--panel-border);
+    font-size: 11px; padding: 2px 7px; border-radius: 4px; white-space: nowrap;
+    opacity: 0; transition: opacity .12s; pointer-events: none; color: var(--text);
+  }
+  .inv-cell:hover .inv-tip { opacity: 1; }
+  .inv-foot { margin-top: 14px; font-size: 12px; color: var(--muted); }
+
+  #loading {
+    position: fixed; inset: 0; z-index: 20; display: grid; place-items: center;
+    background: #0b1017; color: #cfe3ff;
+  }
+  #loading.hidden { display: none; }
+  #loading .ld-title { font-size: 26px; font-weight: 800; letter-spacing: 1px; margin-bottom: 10px; text-align: center; }
+  #loading .ld-title b { color: var(--green); }
+  #loading .ld-msg { font-size: 13px; color: var(--muted); text-align: center; }
+  #loading .ld-track {
+    width: 260px; height: 6px; margin: 14px auto 0; border-radius: 99px;
+    background: rgba(255,255,255,0.1); overflow: hidden;
+  }
+  #loading .ld-bar {
+    width: 0%; height: 100%; border-radius: 99px;
+    background: linear-gradient(90deg, #62b03a, #8ada5e);
+    transition: width .15s ease-out;
+  }
+  #loading .ld-pct {
+    margin-top: 8px; text-align: center;
+    font: 11px ui-monospace, Consolas, monospace; color: #7f8c9b;
+  }
+
+  #err {
+    position: fixed; left: 50%; bottom: 80px; transform: translateX(-50%); z-index: 30;
+    background: #4a1420; border: 1px solid #a33; color: #ffd9dd; padding: 12px 16px;
+    border-radius: 8px; font: 12px/1.5 ui-monospace, Consolas, monospace;
+    max-width: 90vw; white-space: pre-wrap; display: none;
+  }
+  #lock-hint.hidden { display: none; }
+</style>
+</head>
+<body>
+
+<div id="crosshair"></div>
+<div id="stats"></div>
+
+<div id="lock-hint" class="hidden"
+     style="position:fixed;left:50%;top:16%;transform:translateX(-50%);z-index:8;
+            background:rgba(10,14,20,.92);border:1px solid rgba(255,255,255,.18);
+            color:#f0f0f0;padding:10px 16px;border-radius:8px;font-size:13px;">
+  Кликните по игре, чтобы захватить мышь
+</div>
+
+<div id="hotbar-wrap">
+  <div id="item-name"></div>
+  <div id="hotbar"></div>
+</div>
+
+<!-- ===== ГЛАВНОЕ МЕНЮ (до генерации мира) ===== -->
+<div id="mainmenu" class="screen">
+  <div class="panel mm-panel">
+    <div class="mm-logo">Carbo<b>craft</b></div>
+    <div class="mm-tag">воксельная песочница</div>
+    <div class="mm-version" id="mm-version">загрузка…</div>
+    <div class="mm-buttons">
+      <div class="btn mm-btn mm-primary" id="mm-play">Играть</div>
+      <div class="btn mm-btn secondary" id="mm-settings">Настройки</div>
+      <div class="btn mm-btn secondary" id="mm-about">Об игре</div>
+    </div>
+    <div class="mm-foot">Сгенерировано агентом DSH · DeepSeek V4.1 Flash</div>
+  </div>
+</div>
+
+<!-- ===== НАСТРОЙКИ ===== -->
+<div id="settings" class="screen hidden">
+  <div class="panel mm-panel wide">
+    <div class="mm-head">
+      <h2>Настройки</h2>
+      <div class="mm-head-note">меняется сразу · сохраняется автоматически</div>
+    </div>
+    <div class="tabs" id="settings-tabs"></div>
+    <div class="tabs-body" id="settings-body"></div>
+    <div class="mm-actions">
+      <div class="btn small" id="st-reset">Сбросить всё</div>
+      <div class="btn small primary" id="st-back">Назад</div>
+    </div>
+  </div>
+</div>
+
+<!-- ===== ОБ ИГРЕ ===== -->
+<div id="about" class="screen hidden">
+  <div class="panel mm-panel wide">
+    <div class="mm-head">
+      <h2>Об игре</h2>
+      <div class="mm-head-note">Carbocraft</div>
+    </div>
+    <div class="about-body">
+      <p class="about-lead">
+        <b>Carbocraft</b> — воксельная песочница в браузере. Бесконечный мир из блоков
+        генерируется процедурно, текстуры рисуются кодом, физика и освещение считаются в реальном времени.
+      </p>
+
+      <div class="about-cards">
+        <div class="about-card">
+          <div class="ac-title">Авторство</div>
+          <div class="ac-text">
+            Игра разработана <b>агентом DSH</b> на базе модели <b>DeepSeek V4.1 Flash</b>.
+            Код, текстуры, мир и интерфейс — всё сгенерировано агентом.
+          </div>
+        </div>
+        <div class="about-card">
+          <div class="ac-title">Движок</div>
+          <div class="ac-text">
+            Three.js (WebGL 2). Собственный мешер чанков с Ambient Occlusion,
+            HDR-конвейер с цветокоррекцией, тени от направленного света.
+          </div>
+        </div>
+        <div class="about-card">
+          <div class="ac-title">Мир</div>
+          <div class="ac-text">
+            Сид <span id="about-seed">—</span>. Процедурный шум даёт континенты, биомы
+            и пещеры. Изменения блоков сохраняются в браузере.
+          </div>
+        </div>
+        <div class="about-card">
+          <div class="ac-title">Содержимое</div>
+          <div class="ac-text" id="about-stats">—</div>
+        </div>
+      </div>
+
+      <div class="about-tech">
+        <div class="at-title">Как это устроено</div>
+        <ul>
+          <li><b>Текстуры</b> — 16×16 пикселей, генерируются в Canvas при запуске. Ни одного файла-картинки.</li>
+          <li><b>Грани блоков</b> — собираются в чанки 16×16×128; снаружи видны только открытые грани.</li>
+          <li><b>Освещение</b> — полусферный свет, солнце с картой теней и общая засветка.</li>
+          <li><b>Постобработка</b> — экспозиция, контраст, насыщенность и виньетка в линейном пространстве.</li>
+          <li><b>Сохранение</b> — правки блоков и настройки живут в localStorage браузера.</li>
+        </ul>
+      </div>
+
+      <div class="about-detail">
+        <div class="at-title">Управление</div>
+        <table class="about-keys">
+          <tr><td><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd></td><td>идти</td></tr>
+          <tr><td><kbd>Пробел</kbd></td><td>прыжок</td></tr>
+          <tr><td><kbd>Двойной пробел</kbd></td><td>включить / выключить полёт</td></tr>
+          <tr><td><kbd>Двойное W</kbd></td><td>бег (отпустить W — снять)</td></tr>
+          <tr><td><kbd>Shift</kbd></td><td>в полёте — снижение</td></tr>
+          <tr><td><kbd>Ctrl</kbd></td><td>присесть</td></tr>
+          <tr><td><kbd>ЛКМ</kbd></td><td>сломать блок</td></tr>
+          <tr><td><kbd>ПКМ</kbd></td><td>поставить блок</td></tr>
+          <tr><td><kbd>E</kbd></td><td>инвентарь</td></tr>
+          <tr><td><kbd>1</kbd>–<kbd>9</kbd> / колесо</td><td>выбор блока в хотбаре</td></tr>
+          <tr><td><kbd>Esc</kbd></td><td>пауза</td></tr>
+        </table>
+      </div>
+    </div>
+    <div class="mm-actions">
+      <div class="btn small primary" id="about-back">Назад</div>
+    </div>
+  </div>
+</div>
+
+<!-- Пауза -->
+<div id="pause" class="screen hidden">
+  <div class="panel">
+    <div class="title" style="font-size:30px">Пауза</div>
+    <div class="subtitle">Carbocraft</div>
+    <div class="btn" id="btn-resume">Продолжить</div>
+    <div class="btn secondary" id="btn-save">Сохранить мир</div>
+    <div class="btn secondary" id="btn-pause-settings">Настройки</div>
+    <div class="btn secondary" id="btn-pause-about">Об игре</div>
+    <div class="btn secondary" id="btn-restart">Новый мир (стомп)</div>
+  </div>
+</div>
+
+<!-- Инвентарь -->
+<div id="inventory" class="screen hidden">
+  <div class="panel inv-panel">
+    <div class="inv-head">
+      <h2>Инвентарь</h2>
+      <span>клик — положить в активный слот</span>
+    </div>
+    <div id="inv-grid"></div>
+    <div class="inv-foot">Блоки бесконечные · <kbd>E</kbd> закрыть · <kbd>Esc</kbd> пауза</div>
+  </div>
+</div>
+
+<div id="loading" class="hidden">
+  <div>
+    <div class="ld-title">Carbo<b>craft</b></div>
+    <div class="ld-msg" id="ld-msg">Генерация мира…</div>
+    <div class="ld-track"><div class="ld-bar" id="ld-bar"></div></div>
+    <div class="ld-pct" id="ld-pct">0%</div>
+  </div>
+</div>
+
+<div id="err"></div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.160.0/build/three.module.js"
+  }
+}
+</script>
+
+<script type="module">
+  const err = document.getElementById('err');
+  window.showError = (msg) => { err.textContent = String(msg); err.style.display = 'block'; };
+  window.addEventListener('error', (e) => window.showError(e.message || e.error));
+  window.addEventListener('unhandledrejection', (e) => window.showError((e.reason && e.reason.stack) || e.reason));
+
+  // Видимая диагностика прямо на экране: пока не заведётся — видно, на каком шаге застряло
+  const dbg = document.getElementById('ld-msg');
+  window.__dbg = (t) => { if (dbg) dbg.textContent = t; };
+  window.__dbg('Загрузка модулей…');
+
+  import('./src/main.js')
+    .then(() => window.__dbg('Модули загружены'))
+    .catch((e) => {
+      window.__dbg('Не удалось загрузить игру');
+      window.showError('Ошибка загрузки модулей: ' + (e && e.message ? e.message : e));
+      console.error(e);
+    });
+</script>
+</body>
+</html>

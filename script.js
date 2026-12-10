@@ -6,8 +6,8 @@
 (function () {
 'use strict';
 
-const APP_VERSION = '27.13.2';
-const APP_VERSION_LABEL = '27.13:2';
+const APP_VERSION = '27.13.3';
+const APP_VERSION_LABEL = '27.13:3';
 
 (function checkModules() {
   const missing = [];

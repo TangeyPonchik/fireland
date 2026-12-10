@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>LIGHTWELL — Колодец Света</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="view"></canvas>
+
+<div id="hud" class="hidden">
+  <div class="hud-top-left">
+    <div class="stat"><span class="ico">◆</span><span id="lumVal">0</span><span class="unit">люмен</span></div>
+    <div class="wave"><span id="waveLabel">ВОЛНА 1</span> <span id="waveSub"></span></div>
+  </div>
+  <div class="hud-top-right">
+    <div class="hpbar"><div id="hpFill"></div><span id="hpText">100</span></div>
+    <div id="bossBar" class="hidden"><div class="boss-meta"><span id="bossName"></span></div><div class="boss-track"><div id="bossFill"></div></div></div>
+  </div>
+  <div class="hud-bottom">
+    <div id="abilities">
+      <div class="abil" id="ab-dash" data-key="SHIFT"><div class="ring"></div><span class="glyph">⇥</span><span class="key">SHIFT</span></div>
+      <div class="abil" id="ab-nova" data-key="SPACE"><div class="ring"></div><span class="glyph">✹</span><span class="key">SPACE</span></div>
+      <div class="abil" id="ab-radiant" data-key="E"><div class="ring"></div><span class="glyph">◉</span><span class="key">E</span></div>
+      <div class="abil" id="ab-guard" data-key="Q"><div class="ring"></div><span class="glyph">◈</span><span class="key">Q</span></div>
+    </div>
+    <div id="combo"></div>
+  </div>
+  <div id="toast"></div>
+</div>
+
+<div id="screen-title" class="screen">
+  <div class="menu-wrap">
+    <h1 class="game-title">LIGHTWELL</h1>
+    <div class="subtitle">колодец света</div>
+    <p class="tagline">Собери свет. Разгони призму. Не дай тьме унять пульс.</p>
+    <button id="startBtn" class="btn-primary">НАЧАТЬ СПУСК <span class="kbd">ENTER</span></button>
+    <button id="contBtn" class="btn-ghost locked">ПРОДОЛЖИТЬ</button>
+    <div class="hub-row">
+      <button class="hub-btn" id="btnShop">✦<i>возвышение</i></button>
+      <button class="hub-btn" id="btnCodex">📖<i>кодекс</i></button>
+      <button class="hub-btn" id="btnSettings">⚙<i>настройки</i></button>
+    </div>
+    <div id="bankLine" class="best-line"></div>
+
+    <div id="shopPanel" class="fly-panel hidden">
+      <h3>Возвышение</h3>
+      <p class="panel-hint">Люмены, добытые в колодце, остаются с тобой.</p>
+      <div id="upgList" class="upg-list"></div>
+      <button class="btn-ghost small" id="shopBack">назад</button>
+    </div>
+
+    <div id="codexPanel" class="fly-panel hidden">
+      <h3>Кодекс колодца</h3>
+      <div id="codexList" class="codex-list"></div>
+      <div id="codexStats" class="codex-stats"></div>
+      <button class="btn-ghost small" id="codexBack">назад</button>
+    </div>
+
+    <div id="settingsPanel" class="fly-panel hidden">
+      <h3>Настройки</h3>
+      <div class="set-row"><span>Звук</span><button class="set-toggle" id="setMute">ВКЛ</button></div>
+      <div class="set-row"><span>Свечение (bloom)</span><button class="set-toggle" id="setBloom">ВКЛ</button></div>
+      <div class="set-row"><span>Прогресс</span><button class="set-toggle danger" id="btnReset">СТЕРЕТЬ</button></div>
+      <button class="btn-ghost small" id="settingsBack">назад</button>
+    </div>
+
+    <div class="controls-grid">
+      <div><span class="k">WASD / ← ↑ → ↓</span><span class="v">движение</span></div>
+      <div><span class="k">SPACE</span><span class="v">Нова — ударная вспышка</span></div>
+      <div><span class="k">SHIFT</span><span class="v">Рывок сквозь тьму</span></div>
+      <div><span class="k">E</span><span class="v">Сияние — 3 сек неуязвимости</span></div>
+      <div><span class="k">Q</span><span class="v">Гарда — щит из света</span></div>
+      <div><span class="k">P / ESC</span><span class="v">пауза · C — продолжить спуск</span></div>
+    </div>
+  </div>
+</div>
+
+<div id="screen-pause" class="screen hidden">
+  <div class="menu-wrap small">
+    <h2>ПАУЗА</h2>
+    <p class="tagline">Колодец ждёт.</p>
+    <button class="btn-primary" id="resumeBtn">ПРОДОЛЖИТЬ <span class="kbd">P</span></button>
+    <button class="btn-ghost" id="saveQuitBtn">СОХРАНИТЬ И ВЫЙТИ</button>
+    <button class="btn-ghost" id="quitBtn">выйти в меню</button>
+  </div>
+</div>
+
+<div id="screen-over" class="screen hidden">
+  <div class="menu-wrap small">
+    <h2 class="over-title">СВЕТ УГАС</h2>
+    <div class="results">
+      <div><span class="rl">Люмены</span><span id="rLum">0</span></div>
+      <div><span class="rl">Волны</span><span id="rWave">0</span></div>
+      <div><span class="rl">Фрагменты</span><span id="rShard">0</span></div>
+      <div><span class="rl">Лучший разгон</span><span id="rCombo">×1</span></div>
+    </div>
+    <div id="rBest" class="best-line"></div>
+    <div id="rFrag" class="lore-frag"></div>
+    <div class="over-actions">
+      <button class="btn-primary" id="retryBtn">ЕЩЁ РАЗ <span class="kbd">ENTER</span></button>
+      <button class="btn-ghost" id="menuBtn">в меню</button>
+    </div>
+    <div id="storyNudge" class="story-nudge">Кодекс колодца расширился — загляни в меню.</div>
+  </div>
+</div>
+
+<script src="meta.js"></script>
+<script src="story.js"></script>
+<script src="audio.js"></script>
+<script src="engine.js"></script>
+<script src="ui.js"></script>
+<script src="game.js"></script>
+</body>
+</html>
