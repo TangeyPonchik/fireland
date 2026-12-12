@@ -1,11 +1,22 @@
-// Меши чанков: сборка геометрии (с AO) в сцену Three.
+// Меши чанков: сборка геометрии (с AO и светом факелов) в сцену Three.
 
 import * as THREE from 'three';
 import { CHUNK } from './world.js';
 import { buildChunkGeometry } from './mesher.js';
+import { fillLight } from './water.js';
+
+// Материал, который писал бы в буфер теней от прозрачных объектов, дороже
+// всего остального в кадре. Растения и решётка тени не дают намеренно.
 
 export function chunkMeshesFor(scene, world, chunk, materials, atlas, biomeTints) {
   disposeChunkMeshes(scene, chunk);
+
+  // Пересвет ДО сборки геометрии: мешер запекает свет в vertex-цвета.
+  // Раньше fillLight вызывался после buildChunkGeometry, и чанк собирался
+  // со СТАРЫМИ уровнями света — снёс факел, а «пятно» света оставалось
+  // на месте до следующей пересборки.
+  fillLight(world, chunk);
+
   const built = buildChunkGeometry(world, chunk, atlas, biomeTints);
   const { opaque, transparent, plants, glass, water } = built;
   const ox = chunk.cx * CHUNK, oz = chunk.cz * CHUNK;
@@ -58,10 +69,17 @@ export function chunkMeshesFor(scene, world, chunk, materials, atlas, biomeTints
     m.position.set(ox, 0, oz);
     m.matrixAutoUpdate = false; m.updateMatrix();
     m.receiveShadow = true;
-    m.renderOrder = 1;
+    // Вода рисуется ПОСЛЕ листвы и стекла: её материал не пишет глубину
+    // (depthWrite:false), и если её меш попадёт раньше, земля/листва
+    // закрасят уже нарисованную воду. Раньше у воды был renderOrder = 1 —
+    // тот же, что у листвы, и она терялась то там, то тут.
+    m.renderOrder = 4;
     scene.add(m);
     chunk.waterMesh = m;
   }
+
+  // Свет уже залит до сборки меша (см. начало функции).
+  chunk.lightDirty = false;
 
   // Собрано без соседей — пересоберём, когда они подгрузятся.
   chunk.dirty = built.needsNeighbors === true;

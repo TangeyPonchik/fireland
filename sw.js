@@ -3,24 +3,24 @@
 // Кэширует лаунчер и его скрипты (маскот fireek.mp4 — вне precache)
 // ============================================
 
-const CACHE_NAME = 'fireland-v27.14.1';
-const CACHE_VERSION = '27.14.1';
+const CACHE_NAME = 'fireland-v27.14.2';
+const CACHE_VERSION = '27.14.2';
 
 // Что кэшируем при установке
 const PRECACHE_URLS = [
   './',
   './index.html',
-  './supabase.js?v=96',
-  './style.css?v=96',
-  './storage.js?v=96',
-  './games.js?v=96',
-  './profile.js?v=96',
-  './sound.js?v=96',
-  './streak.js?v=96',
-  './device.js?v=96',
-  './leaderboard.js?v=96',
-  './script.js?v=96',
-  './messenger.js?v=96',
+  './supabase.js?v=97',
+  './style.css?v=97',
+  './storage.js?v=97',
+  './games.js?v=97',
+  './profile.js?v=97',
+  './sound.js?v=97',
+  './streak.js?v=97',
+  './device.js?v=97',
+  './leaderboard.js?v=97',
+  './script.js?v=97',
+  './messenger.js?v=97',
   './manifest.json'
 ];
 

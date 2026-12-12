@@ -13,7 +13,7 @@ function plural(n, one, few, many) {
   return many;
 }
 
-export function createMenuUI({ onPlay, onApplySettings, onResetSettings, getStats }) {
+export function createMenuUI({ onPlay, onApplySettings, onResetSettings, getStats, onOverlayChange }) {
   const mainmenuEl = $('mainmenu');
   const settingsEl = $('settings');
   const aboutEl = $('about');
@@ -24,6 +24,8 @@ export function createMenuUI({ onPlay, onApplySettings, onResetSettings, getStat
 
   let values = load();
   let activeGroup = GROUPS[0].id;
+
+  const visible = (el) => !!el && !el.classList.contains('hidden');
 
   // ---------- Настройки: построение контролов ----------
   function fmt(key, v) {
@@ -134,9 +136,18 @@ export function createMenuUI({ onPlay, onApplySettings, onResetSettings, getStat
   }
 
   // ---------- Переключение экранов ----------
+  // Пока поверх игры открыт любой экран (настройки, «Об игре»), управление
+  // персоной выключено, и пауза не даёт его случайно включить. Слайдеры и
+  // кнопки при этом кликаются свободно: замка мыши на этих экранах нет.
+  function syncPlayerLock() {
+    const overlayOpen = visible(settingsEl) || visible(aboutEl);
+    if (typeof onOverlayChange === 'function') onOverlayChange(overlayOpen);
+  }
+
   function show(el) {
     for (const e of [mainmenuEl, settingsEl, aboutEl]) if (e) e.classList.add('hidden');
     if (el) el.classList.remove('hidden');
+    syncPlayerLock();
   }
 
   function openSettings() {
@@ -174,7 +185,7 @@ export function createMenuUI({ onPlay, onApplySettings, onResetSettings, getStat
     buildBody();
   });
 
-  // Из паузы: настройки и «Об игре» открываются поверх, возврат — обратно в паузу
+  // Из паузы: настройки и «Об игре» открываются поверх, возврат — обратно в паузу.
   $('btn-pause-settings').addEventListener('click', () => {
     buildTabs(); buildBody();
     pauseEl.classList.add('hidden');
@@ -206,7 +217,7 @@ export function createMenuUI({ onPlay, onApplySettings, onResetSettings, getStat
 
   // Версия в углу главного меню
   const verEl = $('mm-version');
-  if (verEl) verEl.textContent = `v1.0 · ${getStats().blocks} ${plural(getStats().blocks, 'блок', 'блока', 'блоков')}`;
+  if (verEl) verEl.textContent = `v1.1 · ${getStats().blocks} ${plural(getStats().blocks, 'блок', 'блока', 'блоков')}`;
 
   return {
     values: () => values,

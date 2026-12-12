@@ -51,8 +51,9 @@ const CH3_VPN=[
   {dmg:135,cd:44, n:24,spread:0, type:'meteor', name:'VPN · ОГНЕННЫЙ ИСТРЕБИТЕЛЬ', meteorRadius:95, meteorSpread:560, fireTrail:true}
 ];
 VPN.push(...CH3_VPN);
+/* 🔧 цены главы 3 −25% (было 60000/150000/400000/1000000/2500000/6000000) */
 const CH3_VPN_COST=[0,0,0,0,0,0,0,0,0,0,0,
-  60000,150000,400000,1000000,2500000,6000000];
+  45000,112500,300000,750000,1875000,4500000];
 for(let i=11;i<=16;i++) VPN_COST[i]=CH3_VPN_COST[i]||0;
 
 /* ============================================================
@@ -204,6 +205,8 @@ spawnBoss=function(n){
 };
 
 /* -------- БОСС 70 «АРХИВ» -------- */
+/* 🔧 Архив: узлы сбиваются в 2,75 раза быстрее (220 → 80 HP),
+   чтобы не требовать 4 полных перестрелки на 70-м уровне */
 function spawnBoss70(){
   const w=130,h=140;
   G.boss={
@@ -215,14 +218,14 @@ function spawnBoss70(){
     hoverPhase:0,spiralA:0,spawnCount:0,anim:0,
     nodes:[],
     /* 4 узла по краям арены */
-    nodeHp:220,nodeMaxHp:220,nodeDead:0
+    nodeHp:80,nodeMaxHp:80,nodeDead:0
   };
   const nodeY=GROUND_Y-180;
   G.boss.nodes=[
-    {x:120,y:nodeY,w:36,h:36,hp:220,max:220,dead:false,phase:0},
-    {x:G.levelWidth/2-18,y:120,w:36,h:36,hp:220,max:220,dead:false,phase:1.6},
-    {x:G.levelWidth-156,y:nodeY,w:36,h:36,hp:220,max:220,dead:false,phase:3.2},
-    {x:G.levelWidth/2-18,y:400,w:36,h:36,hp:220,max:220,dead:false,phase:4.8}
+    {x:120,y:nodeY,w:36,h:36,hp:80,max:80,dead:false,phase:0},
+    {x:G.levelWidth/2-18,y:120,w:36,h:36,hp:80,max:80,dead:false,phase:1.6},
+    {x:G.levelWidth-156,y:nodeY,w:36,h:36,hp:80,max:80,dead:false,phase:3.2},
+    {x:G.levelWidth/2-18,y:400,w:36,h:36,hp:80,max:80,dead:false,phase:4.8}
   ];
 }
 /* -------- БОСС 80 «СОВЕТ» -------- */
@@ -532,7 +535,10 @@ updateBoss=function(f){
         b.reviveTimer=0;
         for(const cl of b.clones){
           cl.dead=false;
-          cl.hp=cl.max;
+          /* 🔧 FIX: клоны, созданные «телепорт-ударом» ИИ, не имеют ни hp,
+             ни max — ретаймер превращал их в NaN, и Совет тоже становился
+             непобедимым. */
+          cl.hp=cl.max||1400;
           spawnParticles(cl.x+cl.w/2,cl.y+cl.h/2,30,'#ff70c0',8,5,0.1);
         }
         G.shake=20;
@@ -540,8 +546,9 @@ updateBoss=function(f){
     }else{
       b.reviveTimer=Math.max(0,b.reviveTimer-f*0.5);
     }
-    /* если все мертвы и таймер добит — поражение */
-    if(aliveCount===0&&b.reviveTimer>=600) return;
+    /* 🔧 FIX: клоны воскресают через 10 с пустого экрана, ретаймер сбрасывается
+       — этот exit был мёртвым кодом, а при пустом массиве клонов тело Совета
+       не могло получить ни единицы урона. Блок снят. */
   }
   /* ============ БОСС 90 «ИИ» ============ */
   else if(b.type===12){
@@ -700,13 +707,98 @@ function updateAI(b,f,px,py,hpFrac){
    ============================================================ */
 const _damageBoss=damageBoss;
 damageBoss=function(b,dmg){
-  if(b.type===10&&b.invuln) return; /* неуязвим, пока узлы живы */
+  if(b.type===10){
+    /* 🔧 FIX: Архив был непобедим. Обёртки подменяли damageBoss ПОСЛЕ того,
+       как updateBullets захватил ссылку на старую функцию, поэтому флаг
+       неуязвимости нигде не проверялся. Теперь узлы получают урон
+       (пулями и лучом), а тело Архива открывается, только когда все 4 узла сбиты. */
+    if(b.invuln) return;
+    _damageBoss(b,dmg);
+    return;
+  }
   if(b.type===11){
-    /* урон по клонам */
-    /* обрабатывается отдельно через updateBullets */
+    /* 15.3 FIX: без клонов на экране Совет должен получать урон.
+       Раньше при пустом массиве клонов (после ретаймера) или при живом
+       клоне-фантоме урон блокировался — босс становился непробиваемым. */
+    if(b.clones&&b.clones.some(c=>!c.dead&&typeof c.hp==='number'&&c.hp>0)) return;
+    if(b.hp<=0) return;
+    _damageBoss(b,dmg);
     return;
   }
   _damageBoss(b,dmg);
+};
+
+/* 🔧 FIX: луч (и любой урон по области) должен попадать в узлы Архива.
+   Иначе с VPN-лучом пройти Архив было физически невозможно. */
+const _updateBeamsCh3=updateBeams;
+function damageArchiveNode(bo,node,dmg){
+  if(!bo||bo.type!==10||!bo.nodes||node.dead) return false;
+  node.hp-=dmg;
+  node.hitFlash=8;
+  spawnParticles(node.x+18,node.y+18,5,'#ffe0a0',3,2.5,0.1);
+  if(node.hp<=0){
+    node.dead=true;bo.nodeDead++;
+    spawnParticles(node.x+18,node.y+18,25,'#ffe0a0',7,4,0.1);
+    SFX.bossHit();
+    if(bo.nodeDead>=4) bo.invuln=false;
+  }
+  return true;
+}
+updateBeams=function(f){
+  /* до общего апдейта — каждому свежему лучу проверяем узлы Архива */
+  const bo=G.boss;
+  if(bo&&bo.type===10&&!bo.defeated&&bo.nodes){
+    for(const bm of G.beams){
+      if(bm.hit||bm.life<=0) continue;
+      for(const node of bo.nodes){
+        if(node.dead) continue;
+        if(segHitsRect(bm.x1,bm.y1,bm.x2,bm.y2,node.x,node.y,node.w,node.h)){
+          bm.hit=true;
+          damageArchiveNode(bo,node,bm.dmg);
+          break;
+        }
+      }
+    }
+  }
+  _updateBeamsCh3(f);
+};
+
+/* 🔧 FIX: урон по области (Прокси) и метеориты тоже должны бить узлы Архива.
+   В основном файле они проверяют только тело босса, а оно закрыто, пока
+   узлы живы — с Прокси/Метеоритами Архив был непроходим. */
+const _activateProxyCh3=activateProxy;
+if(typeof activateProxy==='function'){
+  activateProxy=function(){
+    const before=G.boss;
+    _activateProxyCh3();
+    const bo=G.boss;
+    if(!bo||bo!==before||bo.type!==10||bo.defeated||!bo.nodes) return;
+    const p=G.player;
+    if(!p) return;
+    const cfg=PROXY[G.proxy-1];
+    const cx=p.x+p.w/2, cy=p.y+p.h/2;
+    for(const node of bo.nodes){
+      if(node.dead) continue;
+      if(Math.hypot(node.x+18-cx,node.y+18-cy)<cfg.radius+24)
+        damageArchiveNode(bo,node,cfg.dmg);
+    }
+  };
+}
+const _updateMeteorsCh3=updateMeteors;
+updateMeteors=function(f){
+  const bo=G.boss;
+  if(bo&&bo.type===10&&!bo.defeated&&bo.nodes){
+    /* метеорит взрывается в основном файле — ловим урон по узлам
+       в начале кадра, пока метеор ещё жив и накрывает узел */
+    for(const m of G.meteors){
+      for(const node of bo.nodes){
+        if(node.dead) continue;
+        if(Math.hypot(node.x+18-m.x,node.y+18-m.y)<(m.radius||0))
+          damageArchiveNode(bo,node,m.dmg);
+      }
+    }
+  }
+  _updateMeteorsCh3(f);
 };
 
 /* обёртка updateBullets — попадание по клонам Совета и узлам Архива */
@@ -722,15 +814,8 @@ updateBullets=function(f){
       for(const node of bo.nodes){
         if(node.dead) continue;
         if(bullet.x>node.x&&bullet.x<node.x+node.w&&bullet.y>node.y&&bullet.y<node.y+node.h){
-          node.hp-=bullet.dmg;
-          node.hitFlash=8;
-          spawnParticles(bullet.x,bullet.y,5,'#ffe0a0',3,2.5,0.1);
           bullet.life=0;
-          if(node.hp<=0){
-            node.dead=true;bo.nodeDead++;
-            spawnParticles(node.x+18,node.y+18,25,'#ffe0a0',7,4,0.1);
-            SFX.bossHit();
-          }
+          damageArchiveNode(bo,node,bullet.dmg);
           break;
         }
       }
@@ -738,6 +823,7 @@ updateBullets=function(f){
     if(bo.type===11&&bo.clones){
       for(const cl of bo.clones){
         if(cl.dead) continue;
+        if(typeof cl.hp!=='number'||typeof cl.max!=='number'||cl.hp<=0) continue; /* 🔧 FIX: клон-фантом без hp */
         if(bullet.x>cl.x&&bullet.x<cl.x+cl.w&&bullet.y>cl.y&&bullet.y<cl.y+cl.h){
           cl.hp-=bullet.dmg;
           cl.hitFlash=8;

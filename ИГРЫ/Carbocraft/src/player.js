@@ -1,8 +1,10 @@
 // Игрок: плавное управление в духе Minecraft — инерция, ускорение, приседание.
 
 import * as THREE from 'three';
-import { isSolid } from './blocks.js';
+import { isSolid, B } from './blocks.js';
 import { HEIGHT } from './world.js';
+
+const WATER_ID = B.WATER;
 
 const WIDTH = 0.6;
 const BODY_H = 1.8;
@@ -13,7 +15,9 @@ const EYE_CROUCH = 1.32;
 const GRAVITY = 32;
 const JUMP_SPEED = 9.0;
 const WALK_SPEED = 4.3;
-const SPRINT_SPEED = 5.8;
+// Бег был 5.8 против ходьбы 4.3 — всего +35%, и на глаз двойное W в настройках
+// по умолчанию def walkSpeed=4.8 почти не читалось. Теперь +60% от ходьбы.
+const SPRINT_FACTOR = 1.6;
 const CROUCH_SPEED = 1.6;
 // Скорость полёта задаётся настройкой flySpeed (см. DEFAULT_TUNING); бег
 // в полёте не действует, поэтому отдельной «быстрой» скорости нет.
@@ -46,6 +50,7 @@ export class Player {
     this.yaw = 0;
     this.pitch = 0;
     this.onGround = false;
+    this.inWater = false;
     this.flying = false;
     this.crouching = false;
     this.sprinting = false;
@@ -54,6 +59,13 @@ export class Player {
     this.tuning = { ...DEFAULT_TUNING };
     this.suppressPause = false;
     this.rawFallback = false;
+    // Игра на паузе: мышь/действия не должны менять состояние
+    this.paused = false;
+    // Открыт инвентарь: клики по канвасу — это работа с UI, не «прогрев управления»
+    this.uiOpen = false;
+    // Открыт полноэкранный UI поверх игры (настройки/«Об игре» из паузы):
+    // клавиши в нём не должны попадать в игру
+    this.lockedOut = false;
     this.lastLockError = null;
     this._lastSpaceTime = 0;
     this._lastWTime = 0;
@@ -65,24 +77,31 @@ export class Player {
     this.dom = dom;
 
     window.addEventListener('keydown', (e) => {
-      if (!this.enabled) return;
       if (e.code === 'Escape') { this.keys.clear(); return; }
-      if (e.code === 'Space' && !e.repeat) {
-        e.preventDefault();
-        const now = performance.now();
-        if (now - this._lastSpaceTime < 300) {
-          this.flying = !this.flying;
-          this.vel.y = 0;
-          this._lastSpaceTime = 0;
-        } else this._lastSpaceTime = now;
-      }
-      // Двойное W — бег (как в Minecraft). Отпускание W бег снимает.
-      if (e.code === 'KeyW' && !e.repeat) {
-        const now = performance.now();
-        if (now - this._lastWTime < 300) {
-          this.sprinting = true;
-          this._lastWTime = 0;
-        } else this._lastWTime = now;
+      // Двойной пробел / двойное W не должны срабатывать «сквозь» паузу:
+      // после выхода из меню первый же Tab разворачивал полёт.
+      if (this.paused || this.uiOpen || this.lockedOut) return;
+      // Клавиши копим, даже если управление сейчас выключено: включить его
+      // может другой обработчик на этом же событии (main.js), и тогда W,
+      // нажатое первым, не должно теряться.
+      if (this.enabled) {
+        if (e.code === 'Space' && !e.repeat) {
+          e.preventDefault();
+          const now = performance.now();
+          if (now - this._lastSpaceTime < 300) {
+            this.flying = !this.flying;
+            this.vel.y = 0;
+            this._lastSpaceTime = 0;
+          } else this._lastSpaceTime = now;
+        }
+        // Двойное W — бег (как в Minecraft). Отпускание W бег снимает.
+        if (e.code === 'KeyW' && !e.repeat) {
+          const now = performance.now();
+          if (now - this._lastWTime < 300) {
+            this.sprinting = true;
+            this._lastWTime = 0;
+          } else this._lastWTime = now;
+        }
       }
       if (!e.repeat) this.keys.add(e.code);
     });
@@ -103,41 +122,50 @@ export class Player {
       this.pitch = Math.max(-lim, Math.min(lim, this.pitch));
     });
 
-    // Клик по холсту: пробуем захват; при неудаче включаем «мышь без захвата»
+    // Клик по холсту: пробуем захват и включаем управление.
+    // ВАЖНО: срабатывает ТОЛЬКО по самому канвасу. Раньше обработчик висел на
+    // документе и «включал управление» при кликах по панели инвентаря — из-за
+    // этого игра продолжала принимать WASD, пока был открыт инвентарь.
+    // Проверка — по паузе и UI, а не по enabled: раньше клик по игре после
+    // случайной потери pointer lock не возвращал WASD.
     dom.addEventListener('mousedown', () => {
-      // Клик по игре всегда означает «мы на месте» — включаем управление
+      if (this.uiOpen || this.paused) return;
       this.enabled = true;
       if (document.pointerLockElement !== dom) this.tryLock();
     });
 
-    // Прогрев жеста: первое нажатие клавиши в игре тоже возвращает управление
+    // Прогрев жеста: нажатие клавиши в игре тоже возвращает управление.
+    // Проверка по pointer lock убрана: браузер может отпустить мышь сам,
+    // и тогда WASD «не оживал» до клика по канвасу.
     window.addEventListener('keydown', () => {
-      if (this.pos && !this.enabled && document.pointerLockElement === this.dom) this.enabled = true;
+      if (!this.paused && !this.uiOpen) this.enabled = true;
     });
 
     document.addEventListener('pointerlockchange', () => {
       const locked = document.pointerLockElement === dom;
       this.lastLockError = null;
       if (locked) { this.rawFallback = false; }
-      this.enabled = true;              // игра идёт в любом случае
+      // enabled НЕ трогаем: выход из захвата мыши (Esc отпускает её ещё до
+      // нашей паузы) не должен выключать управление — терялся WASD.
+      // Включение управления — только startPlaying(), клик по канвасу и клавиши.
       if (this.onLockChange) this.onLockChange(locked);
     });
 
     document.addEventListener('pointerlockerror', () => {
       this.lastLockError = 'pointerlockerror';
       this.rawFallback = true;          // включаем обзор по движению мыши
-      this.enabled = true;
       if (this.onLockChange) this.onLockChange(false);
     });
 
-    // Обзор без pointer lock: обычная мышь над окном игры
+    // Обзор без pointer lock: обычная мышь над окном игры.
+    // Раньше оба mousemove (основной и «сырой») обрабатывались одновременно,
+    // пока браузер не ответил на запрос захвата: обзор шёл вдвое быстрее.
     window.addEventListener('mousemove', (e) => {
       if (document.pointerLockElement === dom) return; // обычный путь
-      if (!this.rawFallback || !this.enabled) return;
-      // Приближаем «сырое» движение: у обычного события movementX/Y оно есть тоже
-      const sens = 0.0045;
+      if (!this.rawFallback || !this.enabled || this.paused) return;
+      const sens = 0.0045 * this.tuning.mouseSensitivity;
       this.yaw -= (e.movementX || 0) * sens;
-      this.pitch -= (e.movementY || 0) * sens;
+      this.pitch -= (e.movementY || 0) * sens * (this.tuning.invertY ? -1 : 1);
       const lim = Math.PI / 2 - 0.001;
       this.pitch = Math.max(-lim, Math.min(lim, this.pitch));
     });
@@ -162,16 +190,20 @@ export class Player {
     try {
       const r = this.dom.requestPointerLock();
       if (r && typeof r.then === 'function') {
+        // Promise-форма: отказ (например, «сначала был Esc») — не повод
+        // останавливать игру. Остаёмся на обзоре обычной мышью, управление
+        // (WASD/клики) продолжает работать.
         r.then(() => { this.rawFallback = false; })
          .catch((err) => {
-           // Не удалось — продолжаем с «сырой» мышью
            this.rawFallback = true;
            this.lastLockError = (err && err.message) || 'rejected';
+           if (this.onLockChange) this.onLockChange(false);
          });
       }
     } catch (e) {
       this.rawFallback = true;
       this.lastLockError = e && e.message;
+      if (this.onLockChange) this.onLockChange(false);
       return false;
     }
     return true;
@@ -197,6 +229,12 @@ export class Player {
   }
 
   eyePosition() { return new THREE.Vector3(this.pos.x, this.pos.y + this.eyeHeight(), this.pos.z); }
+
+  // То же, но без мутации сглаживания глаза: луч из камеры (raycast) каждый
+  // кадр вызывал eyeHeight(), который приближал _eyeH к цели — от этого глаз
+  // «полз» быстрее, когда луч частый. Теперь сглаживание живёт только в
+  // applyToCamera, а луч берёт текущее значение как есть.
+  eyePositionSteady() { return new THREE.Vector3(this.pos.x, this.pos.y + this._eyeH, this.pos.z); }
 
   applyToCamera(dt) {
     const eye = this.eyePosition();
@@ -232,20 +270,37 @@ export class Player {
         for (let z = minZ; z <= maxZ; z++) {
           if (y < 0) return true;
           if (y >= HEIGHT) continue;
-          if (isSolid(w.blockAt(x, y, z))) return true;
+          const id = w.blockAt(x, y, z);
+          // Решётка — проницаема для воды, а не для игрока: solid:true,
+          // но вода должна течь сквозь неё (см. blocks.js open).
+          if (isSolid(id)) return true;
         }
     return false;
   }
 
-  update(dt) {
-    dt = Math.min(dt, 0.05);
-
-    // Если меню/пауза скрыты, а управление выключено — это ошибка состояния,
-    // а не осознанная пауза. Не запираем игрока.
-    if (!this.enabled) {
-      if (this.dom && document.pointerLockElement === this.dom) this.enabled = true;
-      else { this.applyToCamera(dt); return; }
+  // Есть ли вода в ногах/поясе игрока
+  isInWater() {
+    const w = this.world;
+    const y0 = Math.floor(this.pos.y + 0.1), y1 = Math.floor(this.pos.y + this.bodyHeight * 0.6);
+    const x = Math.floor(this.pos.x), z = Math.floor(this.pos.z);
+    for (let y = y0; y <= y1; y++) {
+      if (w.blockAt(x, y, z) === WATER_ID) return true;
     }
+    return false;
+  }
+
+  update(dt) {
+    // Сдвиги меньше ~1e-4 блока не меняют позицию в коллизиях и тратят время
+    // на while-протяжки в move(); 0.1 с — потолок при зависании вкладки.
+    dt = Math.min(dt, 0.1);
+
+    // Управление выключено — значит, сознательно: пауза, меню или открытый
+    // инвентарь. Раньше здесь проверялся pointer lock: браузер может отпустить
+    // мышь сам (Esc, потеря фокуса, ошибка запроса), и игрок переставал
+    // реагировать на WASD, хотя игры это не требовала. Клавиши и так
+    // накапливаются только при включённом управлении (см. attach()), поэтому
+    // флаг enabled — единственный источник истины.
+    if (!this.enabled) { this.applyToCamera(dt); return; }
 
     // Ввод
     const k = this.keys;
@@ -290,7 +345,7 @@ export class Player {
       // присед и бег масштабируются от базовой скорости ходьбы
       const maxSpeed = this.crouching
         ? baseWalk * (CROUCH_SPEED / WALK_SPEED)
-        : (this.sprinting ? baseWalk * (SPRINT_SPEED / WALK_SPEED) : baseWalk);
+        : (this.sprinting ? baseWalk * SPRINT_FACTOR : baseWalk);
       const desiredX = wx * maxSpeed, desiredZ = wz * maxSpeed;
       const accel = this.onGround ? GROUND_ACCEL : AIR_ACCEL;
 
@@ -315,15 +370,28 @@ export class Player {
       }
 
       if (k.has('Space') && this.onGround) {
-        this.vel.y = this.tuning.jumpHeight;
+        // В воде прыжок слабее и тратит меньше: полноценный 9.5 бросал
+        // игрока из воды на 3 блока вверх, как в лаве у смешариков.
+        this.vel.y = this.inWater ? this.tuning.jumpHeight * 0.45 : this.tuning.jumpHeight;
         this.onGround = false;
       }
 
-      this.vel.y -= GRAVITY * dt;
-      if (this.vel.y < -60) this.vel.y = -60;
+      if (this.inWater) {
+        // Плавучесть: вода гасит падение и медленно тянет вверх —
+        // без этого вода ощущалась как лестница вверх.
+        this.vel.y -= GRAVITY * 0.35 * dt;
+        this.vel.y *= 1 - Math.min(1, 3.2 * dt);
+        if (this.vel.y < -4) this.vel.y = -4;
+      } else {
+        this.vel.y -= GRAVITY * dt;
+        if (this.vel.y < -60) this.vel.y = -60;
+      }
     }
 
     this.move(this.vel.x * dt, this.vel.y * dt, this.vel.z * dt);
+
+    // Погружение: центр тела в воде (воду не считаем твёрдой — она не в collides)
+    this.inWater = this.isInWater();
 
     if (this.pos.y < -30) { this.setPosition(this.pos.x, HEIGHT + 10, this.pos.z); }
 
@@ -374,6 +442,7 @@ export class Player {
     }
 
     this.onGround = false;
+    this.inWater = false;
     if (dy !== 0) {
       if (!this.collides(p.x, p.y + dy, p.z)) p.y += dy;
       else {

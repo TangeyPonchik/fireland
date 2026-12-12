@@ -1,11 +1,13 @@
 import * as THREE from 'three';
 import { World, CHUNK, HEIGHT, WATER_LEVEL } from './world.js';
-import { B, BLOCKS, PLACEABLE, HOTBAR_ITEMS, HOTBAR_SIZE, isSolid, isPlant, iconTile } from './blocks.js';
+import { B, BLOCKS, PLACEABLE, HOTBAR_ITEMS, HOTBAR_SIZE, isSolid, isPlant, isLiquid, iconTile } from './blocks.js';
 import { buildAtlas, TILES } from './textures.js';
+import { WaterSim } from './water.js';
 import { createAtlasTexture, createMaterials, createSky, PostFX } from './materials.js';
 import { chunkMeshesFor, disposeChunkMeshes } from './chunkmeshes.js';
 import { Player } from './player.js';
 import { createMenuUI } from './menu.js';
+import { save as saveSettings } from './settings.js';
 import {
   createSharedUniforms, createWaterUniforms,
   applyBlockShaders, applyWaterShaders, updateShaders,
@@ -15,12 +17,17 @@ import {
 const params = new URLSearchParams(location.search);
 const SEED = Number(params.get('seed')) || 20260101;
 const SAVE_EVERY = 5000;
+// Шаг привязки солнца к сетке теней, в текселях карты. Чем больше, тем реже
+// пересчитывается shadow map при движении и тем ровнее FPS.
+const SHADOW_ANCHOR_TEXELS = 8;
 
 // Изменяемые из настроек (начальные значения = умолчаниям settings.js)
 let viewRadius = 6;                  // радиус чанков
 let frameBudgetMs = 6;               // сколько мс на построение чанков за кадр
 let fogMultiplier = 1;               // множитель плотности тумана
 let showItemNameEnabled = true;
+// Симуляция воды: шагов в секунду (настройки «Вода и свет»)
+let waterSpeed = 4;
 
 // ---------- Палитра биомов для оттенков ----------
 const biomeTints = {
@@ -51,7 +58,10 @@ document.body.appendChild(renderer.domElement);
 
 // ---------- Сцена ----------
 const scene = new THREE.Scene();
-scene.fog = new THREE.FogExp2(0xa8cfe8, 0.0075);
+// Цвет тумана = цвет нижней части неба (см. uBottom в materials.js).
+// Держим его в одном месте, чтобы горизонт не «отклеивался» от неба.
+const SKY_FOG_COLOR = new THREE.Color(0xcfe8f8);
+scene.fog = new THREE.FogExp2(SKY_FOG_COLOR.getHex(), 0.0075);
 
 const camera = new THREE.PerspectiveCamera(75, innerWidth / innerHeight, 0.08, 700);
 
@@ -67,7 +77,10 @@ sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
 const sc = sun.shadow.camera;
 sc.near = 1; sc.far = 320;
-sc.left = -80; sc.right = 80; sc.top = 80; sc.bottom = -80;
+// Камера теней «подгоняется» в applySettings (shadowRadius). Начальные значения
+// обязаны совпадать с def из settings.js, иначе до первого применения настроек
+// тени светили в пустоту.
+sc.left = -40; sc.right = 40; sc.top = 40; sc.bottom = -40;
 sun.shadow.bias = -0.0006;
 sun.shadow.normalBias = 0.035;
 scene.add(sun);
@@ -99,7 +112,10 @@ applyWaterShaders(materials.water, shaderUniforms, waterUniforms);
 // ---------- Мир и игрок ----------
 const world = new World(SEED);
 const loadedEdits = world.loadEdits();
+if (world.droppedEdits) console.warn(`Carbocraft: отброшено ${world.droppedEdits} битых правок мира`);
 const player = new Player(world, camera);
+// Симуляция воды: уровни, растекание, высыхание
+const waterSim = new WaterSim(world);
 
 const post = new PostFX(renderer);
 
@@ -122,11 +138,17 @@ function iconUrl(id) {
   const c = atlas.coords[name];
   if (!c) return '';
   const T = atlas.tile || 16;
+  // В атласе у каждого тайла есть поля PAD — берём именно внутренние 16×16,
+  // иначе в иконку попадала бы рамка повторов.
+  const cell = atlas.cell || T;
+  const pad = atlas.pad || 0;
+  const sx = c.gx * cell + pad;
+  const sy = c.gy * cell + pad;
   const canvas = document.createElement('canvas');
   canvas.width = 32; canvas.height = 32;
   const ctx = canvas.getContext('2d');
   ctx.imageSmoothingEnabled = false;
-  ctx.drawImage(atlas.canvas, c.gx * T, c.gy * T, T, T, 0, 0, 32, 32);
+  ctx.drawImage(atlas.canvas, sx, sy, T, T, 0, 0, 32, 32);
   const url = canvas.toDataURL();
   iconCache.set(id, url);
   return url;
@@ -149,13 +171,20 @@ function buildHotbar() {
     img.alt = BLOCKS[id].name;
     slot.appendChild(img);
 
-    // Клик — выбрать слот; отпускание перетаскиваемого блока — положить его сюда
+    // Клик — выбрать слот; отпускание перетаскиваемого блока — положить его сюда.
+    // Раньше на слоте висели И click, И mouseup, и при броске блока оба
+    // вызывали assignSlot: слот переписывался дважды, а document-обработчик
+    // mouseup срабатывал раньше и вообще отменял бросок. Теперь бросок
+    // обрабатывается только в mouseup, причём с stopPropagation.
+    slot.addEventListener('mouseup', (e) => {
+      if (dragBlockId !== null) {
+        e.stopPropagation();
+        assignSlot(i);
+      }
+    });
     slot.addEventListener('click', (e) => {
       e.stopPropagation();
-      if (dragBlockId !== null) assignSlot(i); else selectSlot(i);
-    });
-    slot.addEventListener('mouseup', () => {
-      if (dragBlockId !== null) assignSlot(i);
+      if (dragBlockId === null) selectSlot(i);
     });
 
     hotbarEl.appendChild(slot);
@@ -269,7 +298,15 @@ function buildInventory() {
     });
     cell.addEventListener('dblclick', (e) => {
       e.stopPropagation();
-      assignSlot(activeSlot);
+      // Раньше здесь вызывался assignSlot(activeSlot) ДО того, как dblclick
+      // вообще мог случиться: первый mousedown уже начинал «перетаскивание»,
+      // и к моменту dblclick dragBlockId был сброшен — двойной клик не работал.
+      // Теперь блок кладём напрямую.
+      endDrag();
+      hotbarSlots[activeSlot] = id;
+      buildHotbar();
+      buildInventory();
+      showItemName();
     });
 
     invGrid.appendChild(cell);
@@ -283,21 +320,26 @@ function showInventory() {
   // Поднимаем хотбар над инвентарём: туда кладут блоки перетаскиванием
   document.body.classList.add('inv-open');
   player.releaseWithoutPause();
+  player.uiOpen = true;
+  player.keys.clear();
 }
 
 function hideInventory() {
   inventoryOpen = false;
   invEl.classList.add('hidden');
   document.body.classList.remove('inv-open');
+  player.uiOpen = false;
   endDrag();
   if (!document.pointerLockElement) {
     try { player.lock(); } catch (e) {}
   }
 }
 
-// Отпускание мыши где угодно вне слота — отменяет перетаскивание
-document.addEventListener('mouseup', () => {
-  if (dragBlockId !== null) endDrag();
+// Отпускание мыши где угодно вне слота — отменяет перетаскивание.
+// Обработчик висит на document, поэтому в фазе ПЕРЕХВАТА (capture): слот
+// хотбара должен успеть получить свой mouseup первым.
+document.addEventListener('mouseup', (e) => {
+  if (dragBlockId !== null && !(e.target && e.target.closest && e.target.closest('.slot'))) endDrag();
 });
 document.addEventListener('keydown', (e) => {
   if (e.code === 'Escape' && dragBlockId !== null) endDrag();
@@ -325,16 +367,25 @@ function updateQueue() {
       const d2 = dx * dx + dz * dz;
       if (d2 > (genRadius + 0.5) * (genRadius + 0.5)) continue;
       const cx = pcx + dx, cz = pcz + dz;
-      // Ближние в приоритете: границы радиуса догружаются последними
-      if (!world.getChunk(cx, cz)) wanted.push({ cx, cz, d2 });
+      // Чанк уже здесь: он точно сгенерирован
+      if (world.getChunk(cx, cz)) continue;
+      // Очередь перестраивается каждый кадр — просто проверять наличие
+      // недостаточно: чанк, помеченный dirty из-за неполных соседей, исчезает
+      // из очереди, но уже лежит в world.chunks и в пересборку не попадает,
+      // а ставить его некуда. Поэтому смотрим на очередь как на множество без
+      // повторов: приоритет — по расстоянию, ближние первыми.
+      wanted.push({ cx, cz, d2 });
     }
   }
   wanted.sort((a, b) => a.d2 - b.d2);
   chunkQueue.length = 0;
-  chunkQueue.push(...wanted);
+  for (let i = 0; i < wanted.length; i++) chunkQueue.push(wanted[i]);
 
-  // Выгрузка далёких
-  for (const [key, chunk] of world.chunks) {
+  // Выгрузка далёких. Правки — нет: они нужны, чтобы мир восстановился
+  // при возвращении. Раньше выгружается любая правка — а это диск и
+  // лаг при быстром полёте. Ключ правок работает по локальным координатам,
+  // так что при перегенерации они применяются снова.
+  for (const [, chunk] of world.chunks) {
     const dx = chunk.cx - pcx, dz = chunk.cz - pcz;
     if (dx * dx + dz * dz > (genRadius + 2.5) * (genRadius + 2.5)) {
       disposeChunkMeshes(scene, chunk);
@@ -344,44 +395,86 @@ function updateQueue() {
 }
 
 // Бюджет по ВРЕМЕНИ, а не по количеству чанков: меш одного чанка занимает
-// 20-50 мс, и «2 чанка за кадр» давали рывки до 100 мс. Теперь строим,
+// 10-30 мс, и «2 чанка за кадр» давали рывки до 100 мс. Теперь строим,
 // пока не вышли за frameBudgetMs — кадр остаётся ровным.
+//
+// Но проверять бюджет ДО начала чанка недостаточно: один чанк бывает дороже
+// всего бюджета (пещеры, много растений), и кадр всё равно проваливался.
+// Поэтому есть ещё два ограничителя:
+//   MESH_MAX_PER_FRAME — сколько чанков максимум за кадр (сглаживает всплески);
+//   MESH_BACKLOG — если очередь длиннее, бюджет кадра растёт: иначе на быстром
+//   полёте чанки не успевают и мир «догоняет» игрока.
+const MESH_MAX_PER_FRAME = 2;
+const MESH_BACKLOG = 24;
+const MESH_BACKLOG_BUDGET = 12; // мс, когда очередь разрослась
+// Среднее время построения одного меша — для HUD и настройки «Время на чанки»
+let meshMsAvg = 0;
 
 function processQueue() {
   const t0 = performance.now();
   let changed = false;
 
-  // Снимаем с очереди до тех пор, пока укладываемся в бюджет
-  while (chunkQueue.length && performance.now() - t0 < frameBudgetMs) {
-    const { cx, cz } = chunkQueue[0];
-    chunkQueue.shift();
+  // Бюджет кадра: базовый из настроек + растяжение при большом дефиците чанков.
+  const budget = chunkQueue.length > MESH_BACKLOG
+    ? Math.max(frameBudgetMs, MESH_BACKLOG_BUDGET)
+    : frameBudgetMs;
+  // Средняя цена чанка в этом кадре: если предыдущий чанк уже съел бюджет,
+  // следующий не начинаем — но хотя бы один чанк за кадр всегда даём.
+  let built = 0;
+  const canBuild = () => built < MESH_MAX_PER_FRAME && performance.now() - t0 < budget;
+  const measure = (ms) => {
+    // Скользящее среднее по последнему чанку — для HUD/диагностики.
+    meshMsAvg = meshMsAvg === 0 ? ms : meshMsAvg * 0.8 + ms * 0.2;
+  };
+
+  // Снимаем с очереди до тех пор, пока укладываемся в бюджет.
+  // shift() из массива — O(n) на каждый вызов; очередь перестраивается
+  // каждый кадр, поэтому копим «сколько сняли» и режем один раз в конце.
+  let take = 0;
+  while (take < chunkQueue.length && canBuild()) {
+    const { cx, cz } = chunkQueue[take++];
     if (world.getChunk(cx, cz)) continue;
+    const ct0 = performance.now();
     const c = world.ensureChunk(cx, cz);
     chunkMeshesFor(scene, world, c, materials, atlas, biomeTints);
+    measure(performance.now() - ct0);
+    built++;
     changed = true;
   }
+  if (take) chunkQueue.splice(0, take);
 
   // Перегенерация изменённых чанков — тоже в рамках остатка бюджета.
   // Чанк, помеченный из-за отсутствия соседей, пересобираем ТОЛЬКО когда
-  // все четыре соседа уже есть: иначе он пересобирался бы каждый кадр вхолостую.
+  // все четыре соседа уже есть. И ТОЛЬКО в пределах видимого радиуса:
+  // далёкие dirty-чанки (и правки в них) ждут следующего visit'а.
   for (const [, c] of world.chunks) {
-    if (performance.now() - t0 >= frameBudgetMs) break;
     if (!c.dirty) continue;
+    if (!canBuild()) break;
+    const ddx = c.cx - Math.floor(player.pos.x / CHUNK);
+    const ddz = c.cz - Math.floor(player.pos.z / CHUNK);
+    if (ddx * ddx + ddz * ddz > (viewRadius + 2) * (viewRadius + 2)) continue;
     const nReady =
       !!world.getChunk(c.cx + 1, c.cz) && !!world.getChunk(c.cx - 1, c.cz) &&
       !!world.getChunk(c.cx, c.cz + 1) && !!world.getChunk(c.cx, c.cz - 1);
     if (!nReady) continue;
+    const ct0 = performance.now();
     chunkMeshesFor(scene, world, c, materials, atlas, biomeTints);
+    measure(performance.now() - ct0);
+    built++;
     changed = true;
   }
 
-  // Геометрия изменилась — тени нужно пересчитать (autoUpdate выключен)
+  // Геометрия изменилась — тени нужно пересчитать (autoUpdate выключен).
+  // Тени пересчитываются один раз в кадр, а не на каждый изменённый чанк.
   if (changed) renderer.shadowMap.needsUpdate = true;
+  return built;
 }
 
 // ---------- Рейкаст ----------
 function raycast(maxDist = 6.5) {
-  const origin = player.eyePosition();
+  // Без мутации сглаживания глаза (см. eyePositionSteady) и без новых
+  // THREE.Vector3 на каждый вызов: луч строится каждый кадр.
+  const origin = player.eyePositionSteady();
   const dir = player.lookDirection();
 
   let x = Math.floor(origin.x), y = Math.floor(origin.y), z = Math.floor(origin.z);
@@ -399,8 +492,11 @@ function raycast(maxDist = 6.5) {
 
   for (let i = 0; i < 256; i++) {
     const id = world.blockAt(x, y, z);
-    if (id !== B.AIR && !BLOCKS[id].liquid) {
-      return { x, y, z, id, face, point: origin.clone().addScaledVector(dir, t) };
+    // Вода не является «целью» прицела: сквозь неё видно дно, иначе нельзя
+    // сломать блок под водой.
+    if (id !== B.AIR && !isLiquid(id)) {
+      // point без clone-вектора и без матриц: только для HUD/частиц
+      return { x, y, z, id, face, px: origin.x + dir.x * t, py: origin.y + dir.y * t, pz: origin.z + dir.z * t };
     }
     if (tX < tY && tX < tZ) { x += sx; t = tX; tX += dX; face = [-sx, 0, 0]; }
     else if (tY < tZ) { y += sy; t = tY; tY += dY; face = [0, -sy, 0]; }
@@ -419,11 +515,33 @@ highlight.visible = false;
 scene.add(highlight);
 
 // ---------- Взаимодействие ----------
+// Ставим блок в (x,y,z) с учётом правил воды: вода из инвентаря — это источник,
+// всё остальное вытесняет воду и будит симуляцию.
+function setBlockAndWake(x, y, z, id) {
+  if (y < 0 || y >= HEIGHT) return false;
+  if (id === B.WATER) {
+    waterSim.placeSource(x, y, z);
+  } else {
+    if (!world.setBlock(x, y, z, id)) return false;
+    // Блок мог перекрыть путь воде — соседям нужно проснуться
+    waterSim.wake(x, y, z);
+  }
+  renderer.shadowMap.needsUpdate = true;
+  return true;
+}
+
 function breakBlock() {
   const hit = raycast();
   if (!hit) return;
   if (hit.id === B.BEDROCK) return;
+  // Воду нельзя «сломать» в воздух — так она бы пропадала насовсем и берег
+  // неприятно осыхал. Пока вместо этого блок заменяется на воздух, и текущая
+  // вода рядом тут же заполняет дыру: это выглядит как тоннель в воде.
   world.setBlock(hit.x, hit.y, hit.z, B.AIR);
+  waterSim.wake(hit.x, hit.y, hit.z);
+  // Свет мог измениться (убрали или закрыли источник) — соседние чанки
+  // должны пересветиться, иначе факел «светит» из старого места.
+  world.markDirtyAround(hit.x, hit.y, hit.z);
   renderer.shadowMap.needsUpdate = true;
 }
 
@@ -439,11 +557,18 @@ function placeBlock() {
   const overlapY = y + 1 > p.y && y < p.y + player.bodyHeight;
   if (overlapX && overlapY && overlapZ) return;
 
+  const id = selectedBlockId();
   const target = world.blockAt(x, y, z);
-  if (target !== B.AIR && !isPlant(target) && !BLOCKS[target].liquid) return;
+  // Растения и вода вытесняются любым блоком; в твёрдый блок не ставим.
+  if (target !== B.AIR && !isPlant(target) && !isLiquid(target)) return;
 
-  world.setBlock(x, y, z, selectedBlockId());
-  renderer.shadowMap.needsUpdate = true;
+  // Факел в воздухе не держится — только на твёрдой опоре снизу.
+  if (id === B.TORCH && !isSolid(world.blockAt(x, y - 1, z))) return;
+
+  const prev = target;
+  if (!setBlockAndWake(x, y, z, id)) return;
+  // Свет мог измениться у соседей: заблокировали или открыли путь свету
+  if (prev !== id) world.markDirtyAround(x, y, z);
 }
 
 let mouseHold = null;
@@ -458,7 +583,7 @@ renderer.domElement.addEventListener('contextmenu', (e) => e.preventDefault());
 
 // Клавиши
 window.addEventListener('keydown', (e) => {
-  if (!player.enabled) return;
+  if (!player.enabled || player.lockedOut) return;
 
   if (e.code === 'KeyE') {
     e.preventDefault();
@@ -478,7 +603,7 @@ window.addEventListener('keydown', (e) => {
 });
 
 player.onHotbarStep = (dir) => {
-  if (inventoryOpen) return;
+  if (inventoryOpen || !player.enabled || player.paused) return;
   // Шагаем от активного слота по кругу. Раньше позиция бралась из HOTBAR_ITEMS,
   // и если в слоте лежал строительный блок, которого там нет, indexOf давал -1
   // и колесо сбрасывало выбор на первый слот.
@@ -505,6 +630,9 @@ function setLoadProgress(frac, text) {
 // считает это пользовательским жестом — pointer lock должен сработать.
 function startPlaying() {
   pauseEl.classList.add('hidden');
+  player.paused = false;
+  player.uiOpen = false;
+  player.lockedOut = false;
   player.enabled = true;          // управление работает и без захвата
   if (!player.dom) player.attach(renderer.domElement);
   player.tryLock();               // пробуем захватить мышь
@@ -544,6 +672,10 @@ btnSave.addEventListener('click', () => {
   const ok = world.saveEdits();
   btnSave.textContent = ok ? 'Сохранено ✓' : 'Ошибка сохранения';
   setTimeout(() => { btnSave.textContent = 'Сохранить мир'; }, 1500);
+  // Настройки сохранялись только с задержкой 250 мс после последнего
+  // изменения ползунка, а при закрытии вкладки — не сохранялись вовсе.
+  // Здесь же — вторая точка сохранения: и игрок получает ощутимое «всё сохранено».
+  saveSettings(ui.values());
 });
 
 btnRestart.addEventListener('click', () => {
@@ -553,15 +685,31 @@ btnRestart.addEventListener('click', () => {
 
 // Пауза по Esc (иначе браузер отпускает мышь и игра продолжалась бы вслепую).
 // Пока мир не запущен — пауза не нужна, главное меню и так на экране.
+// Если открыт экран настроек/«Об игре», Esc закрывает его (см. menu.js), и
+// пауза не всплывает: раньше один Esc и закрывал настройки, и ставил паузу,
+// после которой ничего не говорило о том, как вернуть управление.
 document.addEventListener('keydown', (e) => {
   if (e.code !== 'Escape') return;
   if (!worldStarted) return;
+  if (debugOverlayOpen()) return;
   if (inventoryOpen) { hideInventory(); return; }
   // Экран настроек/«Об игре», открытый из паузы, сам вернёт управление
   pauseEl.classList.remove('hidden');
   player.enabled = false;
+  player.paused = true;
+  player.keys.clear();
   player.setCursorHidden(false);
+  if (document.pointerLockElement) document.exitPointerLock();
 });
+
+// Открыт ли экран меню поверх игры (настройки/«Об игре»)
+function debugOverlayOpen() {
+  for (const id of ['settings', 'about']) {
+    const el = document.getElementById(id);
+    if (el && !el.classList.contains('hidden')) return true;
+  }
+  return false;
+}
 
 // ---------- Спавн ----------
 function findSpawn() {
@@ -613,10 +761,19 @@ async function boot(onProgress) {
     }
   }
 
+  // Последний чанк, если число не кратно 4: без этого прогресс мог застрять
+  // на 69% — и мир «внезапно» готов, без промежуточного кадра.
+  if (total && done % 4 !== 0) {
+    onProgress?.(0.7, `Генерация рельефа… ${done}/${total}`);
+    await yieldFrame();
+  }
+
   updateQueue();
 
-  // Меши ближних чанков — тоже порциями. Меш одного чанка ~20-50 мс,
-  // поэтому после каждого даём браузеру перерисоваться.
+  // Меши ближних чанков — тоже порциями. Все меши строятся ТОЛЬКО теперь:
+  // раньше рендер уже работал, пока генерировались чанки, и у чанков без
+  // меша вместо геометрии был вакуум. Здесь же достаточно мешить ближнее
+  // кольцо — остальное processQueue доберёт по бюджету кадра.
   const near = chunkQueue.slice(0, 20);
   let built = 0;
   for (const { cx, cz } of near) {
@@ -652,6 +809,16 @@ const clock = new THREE.Clock();
 let acc = 0, frames = 0, fps = 0;
 let saveTimer = 0, lastSaveOk = true;
 let lastHit = null;
+// Аккумулятор воды: симуляция идёт с частотой waterSpeed шагов в секунду,
+// а не каждый кадр — заливка BFS на 10+ блоков каждый кадр съела бы FPS.
+let waterAcc = 0;
+// Сколько миллисекунд кадра разрешено симуляции воды. Один проход tick()
+// обрабатывает до 400 блоков и у больших разливов занимал десятки мс —
+// это и были рывки при постановке воды.
+const WATER_TICK_BUDGET_MS = 2;
+// Данные геометрии изменились в этом кадре (вода) — тень пересчитываем один раз
+let waterChangedThisFrame = false;
+let lastHudText = '';
 // Последняя позиция «якоря» теней: тени пересчитываются только при сдвиге
 const shadowSunAnchor = { x: NaN, y: NaN, z: NaN };
 
@@ -672,22 +839,46 @@ function frame() {
   updateQueue();
   processQueue();
 
-  // Подсветка
-  const hit = player.enabled && !inventoryOpen ? raycast() : null;
+  // ---- Вода: порция симуляции по расписанию (не каждый кадр) ----
+  // Бюджет по времени, а не «полный проход»: если вода пролезла по 400 блоков,
+  // проход растягивается на несколько кадров, и кадр не проваливается.
+  if (waterSim.enabled !== false) {
+    waterAcc += dt;
+    if (waterAcc >= 1 / waterSpeed) {
+      waterAcc = 0;
+      const t0 = performance.now();
+      let n = 0;
+      for (let pass = 0; pass < 4 && performance.now() - t0 < WATER_TICK_BUDGET_MS; pass++) {
+        n += waterSim.tick(player.pos);
+        if (!waterSim.active.size) break;
+      }
+      if (n) {
+        // Изменения воды пересобираем чанками в обычном бюджете кадра;
+        // флаг dirty ставит world.setBlock внутри симуляции.
+        // Тень пересчитываем НЕ здесь: ниже есть не более одного пересчёта
+        // на кадр для всех изменений.
+        waterChangedThisFrame = true;
+      }
+    }
+  }
+
+  // Динамический shot нужен только для подсветки и «удержания» мыши:
+  // считаем его раз в кадр и ТОЛЬКО когда реально нужно.
+  const wantShot = player.enabled && !inventoryOpen && !player.paused;
+  const hit = wantShot ? raycast() : null;
   lastHit = hit;
   if (hit) {
     highlight.visible = true;
     highlight.position.set(hit.x + 0.5, hit.y + 0.5, hit.z + 0.5);
   } else highlight.visible = false;
 
-  // Удержание мыши: повторное действие с интервалом
-  if (mouseHold !== null && player.enabled && !inventoryOpen) {
+  // Удержание мыши: повторное действие с интервалом. Хит берём свежий,
+  // а не кадровой давности: иначе удержание «промахивалось» мимо блока.
+  if (mouseHold !== null && wantShot) {
     mouseHold += dt;
     if (mouseHold > 0.2) {
       mouseHold = 0;
-      if (lastHit) {
-        if (lastButton === 0) breakBlock(); else placeBlock();
-      }
+      if (lastButton === 0) breakBlock(); else placeBlock();
     }
   }
 
@@ -696,8 +887,12 @@ function frame() {
   // иначе при переходе границы тень прыгает на несколько блоков и «мерцает»
   // относительно геометрии.
   const shadowWorldSize = sun.shadow.camera.right * 2;
+  // Шаг привязки — 8 текселей (2 блока при карте 2048 и ширине 80). Мельче
+  // нельзя: привязка к 1 текселю пересчитывала тень почти каждый кадр, и
+  // shadow map на 2048² съедала половину кадра на каждом шаге.
   const texelSize = shadowWorldSize / Math.max(1, sun.shadow.mapSize.x);
-  const snap = (v) => Math.round(v / texelSize) * texelSize;
+  const snapStep = texelSize * SHADOW_ANCHOR_TEXELS;
+  const snap = (v) => Math.round(v / snapStep) * snapStep;
   const anchorX = snap(player.pos.x);
   const anchorZ = snap(player.pos.z);
   if (anchorX !== shadowSunAnchor.x || anchorZ !== shadowSunAnchor.z
@@ -705,20 +900,42 @@ function frame() {
     shadowSunAnchor.x = anchorX;
     shadowSunAnchor.y = player.pos.y;
     shadowSunAnchor.z = anchorZ;
+    // Сдвиг якоря требует полного прохода shadow map по всей сцене.
+    // Шаг привязки — SHADOW_ANCHOR_TEXELS текселей: тень «прыгает» незаметно,
+    // а пересчитывается в разы реже, чем при шаге в один тексель.
     sun.position.set(anchorX + 80, player.pos.y + 140, anchorZ + 60);
     sun.target.position.set(anchorX, player.pos.y, anchorZ);
     sun.target.updateMatrixWorld();
     renderer.shadowMap.needsUpdate = true;
   }
 
+  // Тени пересчитываются МАКСИМУМ один раз за кадр — здесь, перед рендером:
+  // изменения геометрии (чанки, вода, блоки) копятся флагами и применяются
+  // одним проходом. Раньше needsUpdate дёргался из нескольких мест, и в
+  // неудачном кадре shadow map пересчитывалась дважды или трижды.
+  if (waterChangedThisFrame) renderer.shadowMap.needsUpdate = true;
+
   // Небо
   sky.position.copy(camera.position);
   sky.material.uniforms.uTime.value = t;
 
-  // Туман по цвету биома под игроком — мягко, по высоте
-  const camY = camera.position.y;
-  const fogBase = 0.0045 + Math.max(0, (HEIGHT - camY)) * 0.00004;
-  scene.fog.density = THREE.MathUtils.clamp(fogBase, 0.004, 0.012) * fogMultiplier;
+  // Туман.
+  // Было: плотность зависела от ВЫСОТЫ камеры (0.0045 + (HEIGHT-camY)*0.00004).
+  // Когда игрок взлетал на 50-60, «недостача до неба» раздувала плотность до
+  // клампа, и на горизонте всё сливалось в одну бледно-голубую пелену — вода
+  // выглядела плоской светлой плоскостью, а текстуры «теряли контраст».
+  // Туман должен прятать только ДАЛЁКИЕ чанки (у границы прорисовки), а не
+  // зависеть от того, на какой высоте мы находимся.
+  //
+  // Дальность прорисовки — viewRadius*16 блоков; туман начинается примерно
+  // с 55% этой дистанции и полностью закрывает к 100%.
+  // Дальность прорисовки в блоках. Нижняя граница 32, а не 48: при viewRadius=2
+  // (32 блока) жёсткий пол в 48 делал туман слишком заметным уже на 32 блоках.
+  const renderDist = Math.max(32, viewRadius * CHUNK);
+  // k=0.7 подобран по замерам: на 32 блоках ~5% (почти не видно), на 64 ~20%,
+  // у границы прорисовки ~39% — достаточно, чтобы чанки не «появлялись».
+  scene.fog.density = (0.7 / renderDist) * fogMultiplier;
+  scene.fog.color.copy(SKY_FOG_COLOR);
 
   // Шейдеры: время для волн, позиция камеры для воздушной перспективы
   updateShaders(shaderUniforms, t, camera);
@@ -728,17 +945,22 @@ function frame() {
   if (saveTimer > SAVE_EVERY) { saveTimer = 0; lastSaveOk = world.saveEdits(); }
 
   post.render(scene, camera, t);
+  waterChangedThisFrame = false;
 
-  // Статистика
+  // Статистика: обновляем текст ТОЛЬКО когда цифры изменились.
+  // Раньше textContent писался 2 раза в секунду строкой на трёх строках —
+  // это раскладка текста и перерисовка DOM прямо в кадре.
   acc += dt; frames++;
   if (acc >= 0.5) {
     fps = Math.round(frames / acc); acc = 0; frames = 0;
-    const mode = player.flying ? 'полёт' : (player.onGround ? 'земля' : 'воздух');
-    statsEl.textContent =
+    const mode = player.flying ? 'полёт' : (player.inWater ? 'в воде' : (player.onGround ? 'земля' : 'воздух'));
+    const blockName = (BLOCKS[selectedBlockId()] || BLOCKS[B.GRASS]).name;
+    const hud =
       `Carbocraft · seed ${SEED}\n` +
-      `FPS ${fps}   чанков ${world.chunks.size}\n` +
+      `FPS ${fps}   чанков ${world.chunks.size}   меш ${meshMsAvg.toFixed(1)} мс\n` +
       `X ${player.pos.x.toFixed(1)}  Y ${player.pos.y.toFixed(1)}  Z ${player.pos.z.toFixed(1)}\n` +
-      `${mode}   блок: ${BLOCKS[selectedBlockId()].name}`;
+      `${mode}   блок: ${blockName}`;
+    if (hud !== lastHudText) { statsEl.textContent = hud; lastHudText = hud; }
   }
 
   requestAnimationFrame(frame);
@@ -780,7 +1002,9 @@ function countEdits() { let n = 0; for (const [, m] of world.edits) n += m.size;
 // Единственная точка, где значения из меню попадают в движок.
 // Вызывается при каждом изменении ползунка и один раз при старте.
 function applySettings(s) {
-  // Постобработка и свет
+  // Постобработка и свет: значения только из настроек и никогда не из
+  // «текущих» (getExposure) — иначе сохранённый пониженный экспонент
+  // затягивал бы кадр в темноту при каждом открытии меню.
   post.material.uniforms.uExposure.value = s.exposure;
   post.material.uniforms.uContrast.value = s.contrast;
   post.material.uniforms.uSaturation.value = s.saturation;
@@ -793,36 +1017,50 @@ function applySettings(s) {
   fogMultiplier = s.fogDensity;
 
   // Качество
+  const prevPixelRatio = renderer.getPixelRatio();
   viewRadius = s.viewDistance;
   frameBudgetMs = s.frameBudgetMs;
   // Воздушная перспектива должна заканчиваться там же, где мир
   if (shaderUniforms) shaderUniforms.uAerialFar.value = s.viewDistance * 16 * 1.6;
-  renderer.setPixelRatio(Math.min(devicePixelRatio, s.pixelRatio));
+  const wantRatio = Math.min(devicePixelRatio, s.pixelRatio);
+  if (Math.abs(prevPixelRatio - wantRatio) > 1e-3) renderer.setPixelRatio(wantRatio);
 
   if (sun.shadow.mapSize.x !== s.shadowMapSize) {
     sun.shadow.mapSize.set(s.shadowMapSize, s.shadowMapSize);
     // Старая карта теней должна быть выброшена, иначе размер не применится
     if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
   }
+  // Область теней: раньше условие `right !== s.shadowRadius` сравнивало правую
+  // границу (80) с радиусом (8) и подтягивало камеру к 8 — область теней
+  // сжималась до 16×16 блоков вокруг игрока, и дальше тени просто исчезали.
   const shadowCam = sun.shadow.camera;
-  if (shadowCam.right !== s.shadowRadius) {
-    shadowCam.left = -s.shadowRadius; shadowCam.right = s.shadowRadius;
-    shadowCam.top = s.shadowRadius; shadowCam.bottom = -s.shadowRadius;
+  const wantR = s.shadowRadius;
+  if (shadowCam.right !== wantR) {
+    shadowCam.left = -wantR; shadowCam.right = wantR;
+    shadowCam.top = wantR; shadowCam.bottom = -wantR;
+    // far обязан доставать до игрока: солнце стоит за 140 блоков по Y
+    shadowCam.far = Math.max(320, wantR * 4 + 200);
     shadowCam.updateProjectionMatrix();
   }
   // После любой правки теней их нужно пересчитать
   if (renderer.shadowMap) renderer.shadowMap.needsUpdate = true;
 
-  // Качество теней: пересоздание карты при смене типа обязательно
+  // Качество теней: пересоздание карты при смене типа обязательно.
+  // Проверяем РЕАЛЬНОЕ изменение: применение настроек вызывается на каждый
+  // ползунок, и раньше каждый раз заново создавалась карта теней и
+  // перекомпилировались все материалы — подтормаживание на каждом клике.
   const shadowTypes = [THREE.BasicShadowMap, THREE.PCFShadowMap, THREE.PCFSoftShadowMap];
   const wantType = shadowTypes[s.shadowQuality] ?? THREE.PCFShadowMap;
   if (renderer.shadowMap.type !== wantType) {
     renderer.shadowMap.type = wantType;
     // Все материалы надо пересобрать: тип теней вшит в шейдер
     for (const m of Object.values(materials)) m.needsUpdate = true;
+    if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
   }
-  renderer.shadowMap.autoUpdate = s.shadowAutoUpdate;
-  renderer.shadowMap.needsUpdate = true;
+  if (renderer.shadowMap.autoUpdate !== !!s.shadowAutoUpdate) {
+    renderer.shadowMap.autoUpdate = s.shadowAutoUpdate;
+    renderer.shadowMap.needsUpdate = true;
+  }
 
   // Управление
   camera.fov = s.fov;
@@ -839,6 +1077,13 @@ function applySettings(s) {
   const ch = document.getElementById('crosshair');
   if (ch) { ch.style.width = ch.style.height = s.crosshairSize + 'px'; }
   showItemNameEnabled = s.showItemName;
+
+  // Вода и свет
+  waterSim.enabled = s.waterSim !== false;
+  waterSpeed = Math.max(1, s.waterSpeed || 4);
+
+  // Яркость света факелов — на уровне шейдера, без пересборки мешей
+  if (shaderUniforms.uLightGain) shaderUniforms.uLightGain.value = s.lightSources;
 }
 
 // ---------- Запуск ----------
@@ -868,6 +1113,19 @@ const ui = createMenuUI({
   },
   onApplySettings: applySettings,
   onResetSettings: applySettings,
+  // Пока поверх игры открыт экран настроек/«Об игре», персонаж не управляется:
+  // иначе клавиши и мышь из UI уходят в игру (а WASD-игрок и вовсе «терялся»
+  // после закрытия настроек).
+  onOverlayChange(open) {
+    player.lockedOut = open;
+    if (open) {
+      player.keys.clear();
+      player.uiOpen = true;
+      if (document.pointerLockElement) document.exitPointerLock();
+    } else if (!inventoryOpen) {
+      player.uiOpen = false;
+    }
+  },
   getStats: () => ({
     seed: SEED,
     blocks: Object.keys(BLOCKS).length - 1, // без воздуха

@@ -16,9 +16,16 @@
     width:min(100vw,calc(100vh*16/9));height:min(100vh,calc(100vw*9/16));
     box-shadow:0 40px 110px rgba(0,0,0,.92),0 0 0 1px rgba(230,190,140,.14),0 0 0 10px rgba(0,0,0,.45);
     --u:1px}
-  canvas{display:block;width:100%;height:100%}
+  canvas{display:block;width:100%;height:100%;
+    cursor:crosshair;touch-action:none;user-select:none;
+    -webkit-user-drag:none}
+  canvas:active{cursor:crosshair}
 
   #hud{position:absolute;inset:0;pointer-events:none}
+  /* 🔧 FIX: вся HUD-обвязка — «прозрачная» для мыши. Раньше блоки с z-порядком
+     над канвасом перехватывали клики и курсор «ладонью», и в этих зонах
+     (топ-лево, топ-право, босс-бар) стрельба не срабатывала. */
+  #hud *{pointer-events:none}
   .hud-tl{position:absolute;top:calc(var(--u)*18);left:calc(var(--u)*20)}
   .hearts{display:flex;gap:calc(var(--u)*7);margin-bottom:calc(var(--u)*8)}
   .heart{width:calc(var(--u)*20);height:calc(var(--u)*20);position:relative;
@@ -62,10 +69,13 @@
     transition:width .12s linear, background .3s}
   .bossbar.epic .bossfill{background:linear-gradient(90deg,#7a1f6a,#c941a0 50%,#e88ad0)}
 
+  /* 🔧 FIX: кнопка не должна «съедать» клики в правом нижнем углу боя —
+     кликабельна только когда прокси реально готов */
+  #proxyBtn.ready{pointer-events:auto;cursor:pointer}
   #proxyBtn{
     position:absolute;right:calc(var(--u)*26);bottom:calc(var(--u)*26);
     width:calc(var(--u)*96);height:calc(var(--u)*96);
-    border-radius:50%;cursor:pointer;pointer-events:auto;border:0;
+    border-radius:50%;cursor:default;pointer-events:none;border:0;
     display:flex;flex-direction:column;align-items:center;justify-content:center;
     color:#0a0608;font-family:inherit;font-weight:800;
     background:radial-gradient(circle at 35% 30%,#ffe6a0,#e0a84a 60%,#a06a1a);
@@ -80,7 +90,7 @@
   #proxyBtn.ready{animation:proxyPulse 1.6s ease-in-out infinite;}
   #proxyBtn.cd{
     filter:grayscale(.7) brightness(.6);
-    cursor:not-allowed;
+    cursor:default;
   }
   #proxyBtn.hidden{display:none;}
   #proxyBtn .pvLabel{font-size:calc(var(--u)*10);letter-spacing:calc(var(--u)*1.6);opacity:.8}
@@ -223,46 +233,184 @@ const aabb=(a,b)=>a.x<b.x+b.w&&a.x+a.w>b.x&&a.y<b.y+b.h&&a.y+a.h>b.y;
 function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);
   t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
 
+/* ============================================================
+   СОХРАНЕНИЯ
+   Основное хранилище — IndexedDB (ключ 'main', слоты 'slot1'/'slot2').
+   Зеркало — localStorage (мгновенное чтение + страховка для file://).
+   Слоты позволяют не терять прогресс при битом сейве: читается лучший,
+   а на старте уровня пишется предыдущий снимок.
+   ============================================================ */
 const SAVE_KEY='proyv4_save_v5';
 const SAVE_KEY_OLD='proyv4_save_v4';
-function saveGame(){
+const SAVE_DB='proyv4_db';
+const SAVE_STORE='saves';
+const SAVE_VER=6;
+
+const SaveDB={db:null,ready:false,failed:false};
+function idbOpen(){
+  return new Promise(resolve=>{
+    if(SaveDB.ready) return resolve(SaveDB.db);
+    if(SaveDB.failed||typeof indexedDB==='undefined') return resolve(null);
+    let req;
+    try{ req=indexedDB.open(SAVE_DB,1); }catch(e){ SaveDB.failed=true; return resolve(null); }
+    req.onupgradeneeded=()=>{
+      const db=req.result;
+      if(!db.objectStoreNames.contains(SAVE_STORE)) db.createObjectStore(SAVE_STORE,{keyPath:'id'});
+    };
+    req.onsuccess=()=>{
+      SaveDB.db=req.result;
+      SaveDB.ready=true;
+      SaveDB.db.onversionchange=()=>{ try{SaveDB.db.close();}catch(e){} SaveDB.db=null;SaveDB.ready=false; };
+      resolve(SaveDB.db);
+    };
+    req.onerror=()=>{ SaveDB.failed=true; resolve(null); };
+    req.onblocked=()=>{ SaveDB.failed=true; resolve(null); };
+    setTimeout(()=>{ if(!SaveDB.ready&&!SaveDB.failed){ SaveDB.failed=true; resolve(null);} },2500);
+  });
+}
+function idbGet(id){
+  return idbOpen().then(db=>{
+    if(!db) return null;
+    return new Promise(resolve=>{
+      try{
+        const tx=db.transaction(SAVE_STORE,'readonly');
+        const rq=tx.objectStore(SAVE_STORE).get(id);
+        rq.onsuccess=()=>resolve(rq.result?rq.result.data:null);
+        rq.onerror=()=>resolve(null);
+      }catch(e){resolve(null);}
+    });
+  });
+}
+function idbPut(id,data){
+  return idbOpen().then(db=>{
+    if(!db) return false;
+    return new Promise(resolve=>{
+      try{
+        const tx=db.transaction(SAVE_STORE,'readwrite');
+        tx.objectStore(SAVE_STORE).put({id,data,savedAt:Date.now()});
+        tx.oncomplete=()=>resolve(true);
+        tx.onerror=()=>resolve(false);
+        tx.onabort=()=>resolve(false);
+      }catch(e){resolve(false);}
+    });
+  });
+}
+function idbDel(id){
+  return idbOpen().then(db=>{
+    if(!db) return false;
+    return new Promise(resolve=>{
+      try{
+        const tx=db.transaction(SAVE_STORE,'readwrite');
+        tx.objectStore(SAVE_STORE).delete(id);
+        tx.oncomplete=()=>resolve(true);
+        tx.onerror=()=>resolve(false);
+      }catch(e){resolve(false);}
+    });
+  });
+}
+
+/* нормализация + валидация любого источника */
+function sanitizeSave(s){
+  if(!s||typeof s!=='object') return null;
+  if(typeof s.level!=='number'||typeof s.lives!=='number') return null;
+  if(s.level<1||s.level>90||s.lives<1||s.lives>3) return null;
+  return {
+    level:Math.round(s.level),
+    lives:Math.round(s.lives),
+    vpn:Math.max(1,Math.min(17,Math.round(s.vpn||1))),
+    crypto:Math.max(0,Math.round(s.crypto||0)),
+    proxy:Math.max(0,Math.min(8,Math.round(s.proxy||0))),
+    savedAt:typeof s.savedAt==='number'?s.savedAt:0
+  };
+}
+function snapshot(){
+  if(!(G.lives>0&&G.level>=1&&G.level<=90)) return null;
+  return {
+    level:G.level,lives:G.lives,vpn:G.vpn,crypto:G.crypto,proxy:G.proxy,
+    savedAt:Date.now()
+  };
+}
+function readLocal(){
+  let best=null;
+  try{ best=sanitizeSave(JSON.parse(localStorage.getItem(SAVE_KEY)||'null')); }catch(e){ best=null; }
+  /* мягкая миграция с v4: если на 60-м — продолжить с 61 */
+  if(!best){
+    try{
+      const old=JSON.parse(localStorage.getItem(SAVE_KEY_OLD)||'null');
+      if(old&&old.level===60&&old.lives>0){
+        best=sanitizeSave({...old,level:61});
+        if(best) localStorage.setItem(SAVE_KEY,JSON.stringify(best));
+      }
+    }catch(e){}
+  }
+  return best;
+}
+function writeLocal(s){
   try{
-    if(G.lives>0&&G.level>=1&&G.level<=90){
-      localStorage.setItem(SAVE_KEY,JSON.stringify({
-        level:G.level,lives:G.lives,vpn:G.vpn,crypto:G.crypto,proxy:G.proxy
-      }));
-    }else{
-      localStorage.removeItem(SAVE_KEY);
-    }
+    if(s) localStorage.setItem(SAVE_KEY,JSON.stringify(s));
+    else  localStorage.removeItem(SAVE_KEY);
   }catch(e){}
 }
-function loadGame(){
-  try{
-    let raw=localStorage.getItem(SAVE_KEY);
-    /* мягкая миграция с v4: если на 60-м — продолжить с 61 */
-    if(!raw){
-      const old=localStorage.getItem(SAVE_KEY_OLD);
-      if(old){
-        const s=JSON.parse(old);
-        if(s&&s.level===60&&s.lives>0){
-          raw=JSON.stringify({...s,level:61});
-          localStorage.setItem(SAVE_KEY,raw);
-        }
-      }
-    }
-    if(!raw) return null;
-    const s=JSON.parse(raw);
-    if(!s||typeof s.level!=='number'||typeof s.lives!=='number') return null;
-    if(s.level<1||s.level>90||s.lives<1||s.lives>3) return null;
-    return {
-      level:s.level,lives:s.lives,
-      vpn:Math.max(1,Math.min(17,s.vpn||1)),
-      crypto:Math.max(0,s.crypto||0),
-      proxy:Math.max(0,Math.min(8,s.proxy||0))
-    };
-  }catch(e){return null;}
+function newer(a,b){
+  if(!a) return b; if(!b) return a;
+  return (b.savedAt||0)>(a.savedAt||0)?b:a;
 }
-function clearSave(){try{localStorage.removeItem(SAVE_KEY);}catch(e){}}
+
+/* запись: зеркало мгновенно, IndexedDB — основное (два слота) */
+function saveGame(){
+  const s=snapshot();
+  writeLocal(s);
+  if(!s){ idbDel('main'); idbDel('slot1'); idbDel('slot2'); return; }
+  idbGet('main').then(prev=>{
+    idbPut('slot2',prev);
+    return idbGet('slot1');
+  }).then(slot1=>{
+    idbPut('slot1',slot1);
+    return idbPut('main',s);
+  }).catch(()=>{});
+}
+/* чтение: лучший из IndexedDB-слотов и localStorage-зеркала */
+async function loadGame(){
+  let best=readLocal();
+  try{
+    best=newer(best,sanitizeSave(await idbGet('slot1')));
+    best=newer(best,sanitizeSave(await idbGet('slot2')));
+    best=newer(best,sanitizeSave(await idbGet('main')));
+  }catch(e){}
+  if(best&&!readLocal()) writeLocal(best);
+  return best;
+}
+/* Синхронный просмотр для меню: мгновенно — localStorage. */
+let _saveBest=null;
+function loadGameBest(){
+  _saveBest=readLocal();
+  return _saveBest;
+}
+/* Догрузка из IndexedDB; true — если данные отличаются и меню надо перерисовать */
+let _saveSyncDone=false;
+async function highlightCurrentSave(){
+  if(_saveSyncDone) return false;
+  _saveSyncDone=true;
+  const best=await loadGame();
+  if(JSON.stringify(best)===JSON.stringify(_saveBest)) return false;
+  _saveBest=best;
+  return true;
+}
+function clearSave(){
+  writeLocal(null);
+  idbDel('main');idbDel('slot1');idbDel('slot2');
+  try{ localStorage.removeItem(SAVE_KEY_OLD); }catch(e){}
+}
+/* 🔧 автосейв по фактическому изменению прогресса —
+   раньше он писался только на старте уровня и при покупках */
+let _lastSaveSig='';
+function autoSaveTick(){
+  if(G.state!=='playing'&&G.state!=='paused'&&G.state!=='shop') return;
+  const sig=G.level+'|'+G.lives+'|'+G.vpn+'|'+G.proxy+'|'+Math.floor(G.crypto/50);
+  if(sig===_lastSaveSig) return;
+  _lastSaveSig=sig;
+  saveGame();
+}
 
 /* ============================================================
    CANVAS / DOM
@@ -318,16 +466,23 @@ addEventListener('keydown',e=>{
 });
 addEventListener('keyup',e=>{keys[e.code]=false;});
 
-cvs.addEventListener('mousemove',e=>{
+cvs.addEventListener('pointermove',e=>{
   const r=cvs.getBoundingClientRect();
   mouse.x=(e.clientX-r.left)/r.width*W;
   mouse.y=(e.clientY-r.top)/r.height*H;
 });
-cvs.addEventListener('mousedown',e=>{
+cvs.addEventListener('pointerdown',e=>{
   audioInit();acResume();
+  const r=cvs.getBoundingClientRect();
+  mouse.x=(e.clientX-r.left)/r.width*W;
+  mouse.y=(e.clientY-r.top)/r.height*H;
   if(e.button===0){mouse.down=true;mouse.clicked=true;}
 });
-addEventListener('mouseup',e=>{if(e.button===0)mouse.down=false;});
+/* 🔧 FIX: отпускание ловим на window, иначе при отпускании вне канваса
+   mouse.down залипал навсегда и игрок стрелял без остановки */
+addEventListener('pointerup',e=>{if(e.button===0)mouse.down=false;});
+addEventListener('pointercancel',()=>{mouse.down=false;});
+addEventListener('blur',()=>{mouse.down=false;});
 cvs.addEventListener('contextmenu',e=>e.preventDefault());
 
 elProxyBtn.addEventListener('click',e=>{
@@ -449,29 +604,33 @@ const VPN=[
   {dmg:22,cd:10,  n:2,spread:0.10,type:'bullet', name:'VPN · ДВОЙНОЙ'},
   {dmg:28,cd:9,   n:2,spread:0.09,type:'bullet', name:'VPN · ШИФРОВАННЫЙ'},
   {dmg:36,cd:8,   n:3,spread:0.13,type:'bullet', name:'VPN · АБСОЛЮТНЫЙ'},
-  {dmg:9, cd:6,   n:1,spread:0,   type:'beam',   name:'VPN · ЛУЧ',          beamLen:900},
-  {dmg:7, cd:6,   n:3,spread:0.16,type:'beam',   name:'VPN · ТРОЙНОЙ ЛУЧ',  beamLen:900},
+  /* 🔧 +15% к урону луча: 9→10, 7→8 */
+  {dmg:10,cd:6,   n:1,spread:0,   type:'beam',   name:'VPN · ЛУЧ',          beamLen:900},
+  {dmg:8, cd:6,   n:3,spread:0.16,type:'beam',   name:'VPN · ТРОЙНОЙ ЛУЧ',  beamLen:900},
   {dmg:38,cd:24,  n:4,spread:0,   type:'meteor', name:'VPN · МЕТЕОРИТЫ',    meteorRadius:70},
   {dmg:70,cd:28,  n:2,spread:0,   type:'meteor', name:'VPN · ДВОЙНОЙ МЕТЕОРИТ', meteorRadius:110},
   {dmg:90,cd:40,  n:10,spread:0,  type:'meteor', name:'VPN · ИСТРЕБИТЕЛЬ',  meteorRadius:70, meteorSpread:420},
   {dmg:110,cd:46, n:20,spread:0,  type:'meteor', name:'VPN · ДВОЙНОЙ ИСТРЕБИТЕЛЬ', meteorRadius:90, meteorSpread:520}
 ];
 
-const VPN_COST=[0,50,200,600,1500, 3500,8000,18000, 22000,45000,120000];
+/* 🔧 цены −25% (было 50/200/600/1500 · 3500/8000/18000 · 22000/45000/120000) */
+const VPN_COST=[0,40,150,450,1130, 2630,6000,13500, 16500,33800,90000];
 
 const PROXY=[
+  /* 🔧 цены −25% (было 65/260/780/1950/4550/10400/23400) */
   {dmg:35, radius:260, cost:0},
-  {dmg:50, radius:280, cost:65},
-  {dmg:65, radius:300, cost:260},
-  {dmg:80, radius:320, cost:780},
-  {dmg:100,radius:340, cost:1950},
-  {dmg:120,radius:360, cost:4550},
-  {dmg:140,radius:380, cost:10400},
-  {dmg:165,radius:400, cost:23400}
+  {dmg:50, radius:280, cost:50},
+  {dmg:65, radius:300, cost:195},
+  {dmg:80, radius:320, cost:585},
+  {dmg:100,radius:340, cost:1460},
+  {dmg:120,radius:360, cost:3410},
+  {dmg:140,radius:380, cost:7800},
+  {dmg:165,radius:400, cost:17550}
 ];
 const PROXY_CD=900;
 
-const HEAL_COST=40, LIFE_COST=400;
+/* 🔧 −25%: было 40 / 400 */
+const HEAL_COST=30, LIFE_COST=300;
 
 /* ============================================================
    СЮЖЕТ
@@ -983,35 +1142,55 @@ function hasLineOfSight(x1,y1,x2,y2){
 }
 
 function addBeam(x1,y1,x2,y2,dmg,color){
-  G.beams.push({x1,y1,x2,y2,dmg,life:0.12,color:color||'#9affb0'});
+  /* 🔧 FIX: hit=false — один луч наносит урон только один раз за выстрел.
+     Раньше урон повторялся каждый кадр жизни луча (0.12 с ≈ 7 кадров),
+     из-за чего луч + спавн частиц + hitstop вешали игру на попадании. */
+  G.beams.push({x1,y1,x2,y2,dmg,life:0.12,hit:false,color:color||'#9affb0'});
 }
 function updateBeams(f){
   for(const bm of G.beams){
     bm.life-=f/60;
     if(bm.life<=0) continue;
+    if(bm.hit) continue;          // 🔧 FIX: урон ровно один раз
+    const bo=G.boss;
     for(const e of G.enemies){
       if(e.dead) continue;
       if(segHitsRect(bm.x1,bm.y1,bm.x2,bm.y2,e.x,e.y,e.w,e.h)){
         damageEnemy(e,bm.dmg);
         spawnParticles(e.x+e.w/2,e.y+e.h/2,4,'#c0ffd0',3,2.4,0.1);
+        bm.hit=true;break;        // луч «прожигает» первую цель и гаснет
       }
     }
-    const bo=G.boss;
-    if(bo&&!bo.defeated&&segHitsRect(bm.x1,bm.y1,bm.x2,bm.y2,bo.x,bo.y,bo.w,bo.h)){
+    if(!bm.hit&&bo&&!bo.defeated&&segHitsRect(bm.x1,bm.y1,bm.x2,bm.y2,bo.x,bo.y,bo.w,bo.h)){
       damageBoss(bo,bm.dmg);
       spawnParticles(bo.x+bo.w/2,bo.y+bo.h/2,4,'#c0ffd0',3,2.4,0.1);
+      bm.hit=true;
     }
   }
   G.beams=G.beams.filter(b=>b.life>0);
 }
+/* 🔧 FIX: точное (Liang–Barsky) пересечение отрезка с прямоугольником
+   вместо пошаговой выборки каждые 12 px. */
 function segHitsRect(x1,y1,x2,y2,rx,ry,rw,rh){
-  const steps=Math.max(2,Math.ceil(Math.hypot(x2-x1,y2-y1)/12));
-  for(let i=0;i<=steps;i++){
-    const t=i/steps;
-    const px=x1+(x2-x1)*t, py=y1+(y2-y1)*t;
-    if(px>rx&&px<rx+rw&&py>ry&&py<ry+rh) return true;
+  const dx=x2-x1, dy=y2-y1;
+  let t0=0, t1=1;
+  /* p — «наружу», q — «глубина внутрь»; [ -p, q ] */
+  const axes=[[-dx,x1-rx],[-dy,y1-ry],[dx,rx+rw-x1],[dy,ry+rh-y1]];
+  for(const [p,q] of axes){
+    if(Math.abs(p)<1e-9){
+      if(q<0) return false;
+      continue;
+    }
+    const t=q/p;
+    if(p<0){
+      if(t>t1) return false;
+      if(t>t0) t0=t;
+    }else{
+      if(t<t0) return false;
+      if(t<t1) t1=t;
+    }
   }
-  return false;
+  return t0<=t1;
 }
 function drawBeams(){
   for(const bm of G.beams){
@@ -2635,9 +2814,20 @@ function renderShop(onClose){
   }
 }
 
+let menuOpened=false;
 function menuScreen(){
   G.state='menu';
-  const save=loadGame();
+  /* 🔧 первая отрисовка — мгновенно из localStorage, затем IndexedDB
+     (основное хранилище) дорисовывает меню ещё раз с актуальными данными */
+  if(!menuOpened){
+    menuOpened=true;
+    showOverlay(`
+    <div class="kicker">ПРОДОЛЖЕНИЕ ЛЕГЕНДЫ</div>
+    <h1>ПРОРЫВ <em>4</em></h1>
+    <div class="sub">Синхронизация сохранения…</div>`);
+    highlightCurrentSave().then(ok=>{ if(ok&&G.state==='menu') menuScreen(); });
+  }
+  const save=loadGameBest();
   const continueBtn=save
     ? `<button class="btn" id="btnContinue">ПРОДОЛЖИТЬ · УР. ${save.level}</button>`
     : '';
@@ -2692,7 +2882,7 @@ function gameOverScreen(){
     <button class="btn" id="btnRetry">НАЧАТЬ ЗАНОВО</button>
   `);
   document.getElementById('btnRetry').addEventListener('click',()=>{
-    hideOverlay();clearSave();startGame();
+    gameOverRetry();
   });
 }
 
@@ -2767,6 +2957,7 @@ function startLevel(n){
   G.shake=0;
   G.hitstop=0;
   G.bannerText='';G.bannerSub='';
+  _lastSaveSig='';
   saveGame();
   if(STORY[n]){
     showStory(STORY[n]);
@@ -2786,9 +2977,21 @@ function afterDeath(){
     if(G.player) G.savedHp=Math.max(1,G.player.hp);
     startLevel(G.level);
   }else{
-    clearSave();
-    gameOverScreen();
+    /* 🔧 смерти на уровне больше не стирают прогресс: возврат на этот же
+       уровень с 2 жизнями, полным HP и без потери крипты */
+    G.lives=2;
+    if(G.player) G.savedHp=100;
+    G.savedHp=100;
+    startLevel(G.level);
+    G.bannerText='ПОПРОБУЙ СНОВА';
+    G.bannerSub='ЖИЗНЕЙ: 2 · СТАРТ С ЭТОГО УРОВНЯ';
   }
+}
+/* «НАЧАТЬ ЗАНОВО» из экрана поражения */
+function gameOverRetry(){
+  hideOverlay();
+  clearSave();
+  startGame();
 }
 
 /* ============================================================
@@ -2853,6 +3056,7 @@ function update(dt){
   for(const k in pressed) delete pressed[k];
   mouse.clicked=false;
   updateHUD();
+  autoSaveTick();
 }
 
 let lastT=performance.now(),acc=0;
@@ -2868,6 +3072,11 @@ function loop(now){
     acc-=1/60;
     guard++;
   }
+  /* 🔧 FIX: hitstop больше не тормозит игру.
+     Раньше 30 fps → update(1/60) дважды за кадр → каждое попадание
+     дважды продлевало заморозку, луч её продлевал ~7 раз за выстрел.
+     Теперь заморозка — максимум один тик на кадр (когда кадров меньше 60). */
+  if(dt>1/60&&G.hitstop>0) G.hitstop=Math.max(0,G.hitstop-1);
   if(guard>=5) acc=0;
   render();
 }

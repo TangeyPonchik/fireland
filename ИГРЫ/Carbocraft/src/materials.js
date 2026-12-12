@@ -21,14 +21,19 @@ export function createMaterials(atlasTexture) {
     vertexColors: true,
   });
 
+  // Листва: непрозрачные пиксели должны быть по-настоящему непрозрачными.
+  // Раньше opacity 0.82 + alphaTest 0.1 делали листву «марлей»: сквозь неё
+  // просвечивали стволы и небо, а стопки листвы наслаивались друг на друга.
+  // Теперь прозрачность задаёт ТОЛЬКО альфа текстуры (дырки между листьями),
+  // а alphaTest отсекает полупрозрачные края — как в Minecraft.
   const transparent = new THREE.MeshLambertMaterial({
     map: atlasTexture,
     vertexColors: true,
     transparent: true,
-    opacity: 0.82,
-    depthWrite: false,
+    opacity: 1,
+    depthWrite: true,
     side: THREE.DoubleSide,
-    alphaTest: 0.1,
+    alphaTest: 0.5,
   });
 
   const plants = new THREE.MeshLambertMaterial({
@@ -54,17 +59,21 @@ export function createMaterials(atlasTexture) {
   });
 
   // Вода — отдельный материал: у него свой шейдер с волнами и бликами.
-  // Раньше opacity 0.78 × альфа текстуры 190 давали всего 58% непрозрачности:
-  // цвет дна просвечивал на 42%, и вода выглядела серой плёнкой в цвет неба.
-  // depthWrite:true — вода пишет глубину, поэтому дальние слои не смешиваются
-  // с ближними в произвольном порядке.
+  // depthWrite:false — вода не пишет глубину. С записью в глубину меши воды
+  // разных чанков в прозрачном проходе three сортирует только по расстоянию
+  // до центра меша, и дальний чанк, отрисованный раньше ближнего, отсекал
+  // ближнюю воду, хотя она ближе к камере. Внешне это и было «вода не
+  // отображается»: одни куски пропадали, другие мигали при повороте.
+  // depthTest остаётся включённым: земля и листва правильно перекрывают воду.
+  // side: FrontSide — у воды мешер строит только внешние грани; DoubleSide
+  // давал двойное затемнение и тёмные пятна на поверхности.
   const water = new THREE.MeshLambertMaterial({
     map: atlasTexture,
     vertexColors: true,
     transparent: true,
-    opacity: 0.9,
-    depthWrite: true,
-    side: THREE.DoubleSide,
+    opacity: 0.78,
+    depthWrite: false,
+    side: THREE.FrontSide,
     alphaTest: 0.05,
   });
 
@@ -144,11 +153,11 @@ export class PostFX {
         tDiffuse: { value: this.target.texture },
         uTime: { value: 0 },
         uVignette: { value: 0.16 },
-        uSaturation: { value: 1.16 },
+        uSaturation: { value: 1.5 },
         // 1.04 практически не читался: при якоре 0.18 разница < 1 уровня 8-бит.
         // 1.08 даёт заметный, но не «жёсткий» контраст в линейном пространстве.
-        uContrast: { value: 1.08 },
-        uExposure: { value: 1.18 },
+        uContrast: { value: 1.05 },
+        uExposure: { value: 0.75 },
       },
       vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
       fragmentShader: `uniform sampler2D tDiffuse; uniform float uTime, uVignette, uSaturation, uContrast, uExposure; varying vec2 vUv;
@@ -158,6 +167,16 @@ export class PostFX {
 
           // экспозиция
           col *= uExposure;
+
+          // ВАЖНО: здесь БЫЛ ACES-тонмаппинг, и он убивал насыщенность.
+          // Любой filmic-тонмаппинг сжимает яркие каналы к одному уровню —
+          // насыщенный зелёный (0,0.8,0) превращался в блёклый (0.6,0.75,0.65),
+          // а сцена в целом — в серую пелену. Для воксельной игры нужен
+          // другой характер: ярко, сочно, «как в Minecraft». Поэтому вместо
+          // сжатия — мягкий клип с сохранением насыщенности (Reinhard по
+          // максимуму канала): цвет не тянет к серому, пока не упрётся.
+          col = col / (1.0 + max(max(col.r, col.g), col.b) * 1.8);
+          col = min(col, vec3(1.0));
 
           // насыщенность (в линейном пространстве, по яркости)
           float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));

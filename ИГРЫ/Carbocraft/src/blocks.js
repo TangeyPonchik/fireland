@@ -1,6 +1,6 @@
 // Реестр блоков нового мира Carbocraft.
 // id -> { name, tiles: {top, side, bottom} | single, solid, opaque, liquid, plant,
-//         transparent, biomeTint, hardness }
+//         transparent, biomeTint, hardness, light, occluder, noShadow }
 
 export const B = {
   AIR: 0,
@@ -36,8 +36,16 @@ export const B = {
   DARK_PLANKS: 29,
   GLASS: 30,
   ICE: 31,
+  // функциональные блоки
+  FURNACE: 32,
+  TORCH: 33,
+  GLOWSTONE: 34,
+  GRATE: 35,
 };
 
+// occluder — «закрывает» ли блок соседнюю грань (и считает ambient occlusion).
+// Раньше AO считался по opaque, и листва (opaque:false) не затеняла стыки —
+// крона сливалась с воздухом, а стекло, наоборот, было и видимым, и невидимым.
 export const BLOCKS = {
   [B.AIR]:          { name: 'воздух', tiles: null, solid: false, opaque: false },
   [B.GRASS]:        { name: 'трава', tiles: { top: 'grass_top', side: 'grass_side', bottom: 'dirt' }, solid: true, opaque: true, tint: 'grass' },
@@ -48,7 +56,7 @@ export const BLOCKS = {
   [B.GRAVEL]:       { name: 'гравий', tiles: { all: 'gravel' }, solid: true, opaque: true },
   [B.WOOD]:         { name: 'бревно', tiles: { top: 'wood_top', side: 'wood_side', bottom: 'wood_top' }, solid: true, opaque: true },
   [B.WOOD_TOP]:     { name: 'бревно', tiles: { all: 'wood_top' }, solid: true, opaque: true },
-  [B.LEAVES]:       { name: 'листва', tiles: { all: 'leaves' }, solid: true, opaque: false, transparent: true, tint: 'leaves' },
+  [B.LEAVES]:       { name: 'листва', tiles: { all: 'leaves' }, solid: true, opaque: false, occluder: true, transparent: true, tint: 'leaves' },
   [B.WATER]:        { name: 'вода', tiles: { all: 'water' }, solid: false, opaque: false, liquid: true, transparent: true },
   [B.BEDROCK]:      { name: 'бедрок', tiles: { all: 'bedrock' }, solid: true, opaque: true },
   [B.SNOW]:         { name: 'снег', tiles: { all: 'snow' }, solid: true, opaque: true },
@@ -70,10 +78,26 @@ export const BLOCKS = {
   [B.OBSIDIAN]:     { name: 'обсидиан', tiles: { all: 'obsidian' }, solid: true, opaque: true },
   [B.PRISMARINE]:   { name: 'призмарин', tiles: { all: 'prismarine' }, solid: true, opaque: true },
   [B.DARK_PLANKS]:  { name: 'тёмные доски', tiles: { all: 'dark_planks' }, solid: true, opaque: true },
-  // Прозрачные: glass = отдельная категория отрисовки (см. mesher.js)
-  [B.GLASS]:        { name: 'стекло', tiles: { all: 'glass' }, solid: true, opaque: false, transparent: true, glass: true },
-  [B.ICE]:          { name: 'лёд', tiles: { all: 'ice' }, solid: true, opaque: false, transparent: true, glass: true },
+  // Прозрачные: glass = отдельная категория отрисовки (см. mesher.js).
+  // occluder:true даёт AO вокруг стёкол, но грань стекло↔стекло всё равно не рисуется.
+  [B.GLASS]:        { name: 'стекло', tiles: { all: 'glass' }, solid: true, opaque: false, occluder: true, transparent: true, glass: true },
+  [B.ICE]:          { name: 'лёд', tiles: { all: 'ice' }, solid: true, opaque: false, occluder: true, transparent: true, glass: true },
+
+  // --- Функциональные блоки ---
+  // Печь: фронт с огнём, остальные грани — кладка.
+  [B.FURNACE]:      { name: 'печь', tiles: { top: 'furnace_side', side: 'furnace_front', bottom: 'furnace_side' }, solid: true, opaque: true },
+  // Факел: крест, рисуется во второй (прозрачной) категории, сам светит.
+  [B.TORCH]:        { name: 'факел', tiles: { all: 'torch' }, solid: false, opaque: false, plant: true, transparent: true, light: 14 },
+  // Светящийся блок: ёмкий источник света (свет 15 = максимум).
+  [B.GLOWSTONE]:    { name: 'светокамень', tiles: { all: 'glowstone' }, solid: true, opaque: true, light: 15 },
+  // Решётка: твёрдая, прозрачная, не затеняет (грань за ней видна), без тени.
+  [B.GRATE]:        { name: 'решётка', tiles: { all: 'grate' }, solid: true, opaque: false, occluder: false, transparent: true, noShadow: true },
 };
+
+// Проходим ли блок для воды: только воздух и растения (трава/цветы).
+// Решётка воду НЕ пропускает: блок в одном вокселе хранит либо решётку,
+// либо воду, поэтому «вода сквозь решётку» потребовала бы отдельного слоя.
+export const isOpenForWater = (id) => id === B.AIR || isPlant(id);
 
 export const PLACEABLE = [
   B.GRASS, B.DIRT, B.STONE, B.COBBLE, B.SAND, B.GRAVEL, B.WOOD,
@@ -84,14 +108,15 @@ export const PLACEABLE = [
   B.OBSIDIAN, B.PRISMARINE, B.DARK_PLANKS,
   // прозрачные
   B.GLASS, B.ICE,
+  // функциональные
+  B.FURNACE, B.TORCH, B.GLOWSTONE, B.GRATE,
 ];
 
-// Хотбар: ровно 9 слотов — только базовые блоки, чтобы не загромождать HUD.
-// Инвентарь при этом по-прежнему показывает весь PLACEABLE.
-// ВАЖНО: это именно срез PLACEABLE, его элементы — подмножество того же списка,
-// поэтому индексы ниже всегда являются валидными индексами в PLACEABLE.
+// Хотбар: ровно 9 слотов. Содержимое задаётся HOTBAR_ITEMS ниже и
+// переопределяется пользователем (перетаскивание из инвентаря).
+// Каждый элемент — валидный id из PLACEABLE.
 export const HOTBAR_ITEMS = [
-  B.GRASS, B.DIRT, B.STONE, B.COBBLE, B.SAND, B.WOOD, B.PLANKS, B.LEAVES, B.WATER,
+  B.GRASS, B.DIRT, B.STONE, B.COBBLE, B.SAND, B.WOOD, B.PLANKS, B.TORCH, B.WATER,
 ];
 export const HOTBAR_SIZE = HOTBAR_ITEMS.length; // 9
 
@@ -103,6 +128,14 @@ export const isAir = (id) => id === B.AIR;
 export const isTransparent = (id) => !!BLOCKS[id] && BLOCKS[id].transparent === true;
 // Стекло/лёд: прозрачные, но с плотным видом — отдельный материал и правила граней.
 export const isGlass = (id) => !!BLOCKS[id] && BLOCKS[id].glass === true;
+// Поверхность, которая «закрывает» соседнюю грань геометрически (грань не рисуется).
+// Только полностью непрозрачные: стекло и листва occluder'ы для AO, но грань
+// за ними видна, а решётка не перекрывает ничего.
+export const occludes = (id) => !!BLOCKS[id] && BLOCKS[id].opaque === true;
+// Блок затеняет vertex-AO вокруг себя: камень, листва, стекло — но не решётка.
+export const shades = (id) => !!BLOCKS[id] && (BLOCKS[id].occluder === true || BLOCKS[id].opaque === true);
+// Источник света: 0..15.
+export const lightOf = (id) => (BLOCKS[id] && BLOCKS[id].light) || 0;
 
 // Тайл для конкретной грани: 'top' | 'side' | 'bottom'
 export function tileFor(id, face) {

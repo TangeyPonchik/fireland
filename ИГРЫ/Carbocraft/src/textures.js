@@ -2,8 +2,10 @@
 // Никаких внешних файлов — весь атлас рисуется кодом на Canvas.
 
 export const TILE = 16;          // размер тайла в пикселях
+export const PAD = 1;            // поля вокруг тайла (повтор крайних пикселей)
+export const CELL = TILE + PAD * 2; // шаг сетки в атласе
 export const ATLAS_COLS = 16;    // тайлов в ряду
-export const ATLAS_SIZE = TILE * ATLAS_COLS;
+export const ATLAS_SIZE = CELL * ATLAS_COLS;
 
 // Детерминированный ГПСЧ (mulberry32)
 function rng(seed) {
@@ -140,10 +142,13 @@ function tileLeaves(seed) {
   for (let y = 0; y < TILE; y++) {
     for (let x = 0; x < TILE; x++) {
       const v = r();
-      if (v > 0.28) {
+      // Плотность поднята: при 0.28 «дырок» крона выглядела решетом, и
+      // непрозрачные пиксели теперь настоящие (alphaTest 0.5), так что
+      // каждый прокол в текстуре виден как дыра насквозь.
+      if (v > 0.14) {
         put(img, x, y, shade(0x3f8b2f, 0.85 + r() * 0.4));
       } else {
-        // дырки — с прозрачностью
+        // Дырки — только там, где листва реально просвечивает.
         put(img, x, y, 0x2c6a20, 0);
       }
     }
@@ -490,6 +495,93 @@ function tileIce(seed) {
   return img;
 }
 
+// --- Функциональные блоки ---
+
+// Печь: каменная кладка с тёмным устьем и огнём внутри
+function tileFurnaceFront(seed) {
+  const img = new ImageData(TILE, TILE);
+  const r = rng(seed);
+  for (let y = 0; y < TILE; y++) {
+    for (let x = 0; x < TILE; x++) {
+      let hex = shade(0x7d7d7d, 1 + (r() - 0.5) * 0.14);
+      // рамка кладки
+      if (x === 0 || y === 0 || x === TILE - 1 || y === TILE - 1) hex = shade(0x5a5a5a, 1 + (r() - 0.5) * 0.1);
+      put(img, x, y, hex);
+    }
+  }
+  // устье 8×5 в нижней половине
+  for (let y = 8; y < 14; y++) {
+    for (let x = 4; x < 12; x++) {
+      const inTop = y === 8;
+      if (inTop) put(img, x, y, shade(0x3a3a3a, 1 + (r() - 0.5) * 0.1));
+      else if (y >= 12) put(img, x, y, shade(0xf0a03c, 0.9 + r() * 0.3)); // огонь
+      else put(img, x, y, shade(0x241a12, 1 + (r() - 0.5) * 0.2));
+    }
+  }
+  return img;
+}
+
+function tileFurnaceSide(seed) {
+  const img = new ImageData(TILE, TILE);
+  noisyTile(img, 0x7d7d7d, seed, 0.12, (x, y, hex, rand) => {
+    // горизонтальные швы кладки
+    if (y % 5 === 0) return shade(0x5f5f5f, 1 + (rand() - 0.5) * 0.08);
+    return hex;
+  });
+  return img;
+}
+
+// Факел: тёмное древко снизу, язык пламени сверху — на прозрачном фоне
+function tileTorch(seed) {
+  const img = new ImageData(TILE, TILE);
+  const r = rng(seed);
+  for (let y = 0; y < TILE; y++) for (let x = 0; x < TILE; x++) put(img, x, y, 0, 0);
+  // древко
+  for (let y = 7; y < TILE; y++) {
+    put(img, 7, y, shade(0x6b4a2a, 0.85 + r() * 0.2), 255);
+    put(img, 8, y, shade(0x5a3d22, 0.85 + r() * 0.2), 255);
+  }
+  // пламя
+  const flame = [
+    [7, 3, 0xffd76a], [8, 3, 0xffc94a],
+    [6, 4, 0xffb03a], [7, 4, 0xfff0a8], [8, 4, 0xffcf5a], [9, 4, 0xffb03a],
+    [7, 5, 0xffa32e], [8, 5, 0xffa32e],
+    [7, 6, 0xff8a20], [8, 6, 0xff8a20],
+  ];
+  for (const [x, y, hex] of flame) put(img, x, y, shade(hex, 0.95 + r() * 0.1), 255);
+  return img;
+}
+
+// Светящийся камень: тёмно-жёлтый с вкраплениями света
+function tileGlowstone(seed) {
+  const img = new ImageData(TILE, TILE);
+  const r = rng(seed);
+  for (let y = 0; y < TILE; y++) {
+    for (let x = 0; x < TILE; x++) {
+      const speck = r();
+      let hex = 0x8a7040;
+      if (speck > 0.72) hex = 0xe8c765;
+      else if (speck > 0.45) hex = 0xc4a051;
+      put(img, x, y, shade(hex, 0.9 + r() * 0.22));
+    }
+  }
+  return img;
+}
+
+// Дренажная решётка: тёмная решётка, сквозь ячейки видно дно
+function tileGrate(seed) {
+  const img = new ImageData(TILE, TILE);
+  const r = rng(seed);
+  for (let y = 0; y < TILE; y++) {
+    for (let x = 0; x < TILE; x++) {
+      const bar = x % 4 < 2 && y % 4 < 2;
+      if (bar) put(img, x, y, shade(0x4c4c4c, 1 + (r() - 0.5) * 0.12), 255);
+      else put(img, x, y, 0x000000, 0);
+    }
+  }
+  return img;
+}
+
 // --- Атлас ---
 
 // Реестр тайлов: имя -> номер в атласе (сетка 16×16)
@@ -527,6 +619,12 @@ export const TILES = {
   dark_planks: 29,
   glass: 30,
   ice: 31,
+  // функциональные блоки
+  furnace_front: 32,
+  furnace_side: 33,
+  torch: 34,
+  glowstone: 35,
+  grate: 36,
 };
 
 export const TILE_DEFS = [
@@ -562,6 +660,11 @@ export const TILE_DEFS = [
   ['dark_planks', () => tileDarkPlanks(333)],
   ['glass', () => tileGlass(345)],
   ['ice', () => tileIce(357)],
+  ['furnace_front', () => tileFurnaceFront(369)],
+  ['furnace_side', () => tileFurnaceSide(381)],
+  ['torch', () => tileTorch(393)],
+  ['glowstone', () => tileGlowstone(405)],
+  ['grate', () => tileGrate(417)],
 ];
 
 // Строит атлас на canvas и возвращает { canvas, uvOf(name) }
@@ -578,23 +681,49 @@ export function buildAtlas() {
     const gx = i % ATLAS_COLS;
     const gy = Math.floor(i / ATLAS_COLS);
     coords[name] = { gx, gy };
-    ctx.putImageData(img, gx * TILE, gy * TILE);
+    const x0 = gx * CELL + PAD;
+    const y0 = gy * CELL + PAD;
+    ctx.putImageData(img, x0, y0);
+
+    // Поля вокруг тайла: крайние пиксели повторяются наружу.
+    // Без них мип-уровни подмешивали соседний тайл атласа, и каждая грань
+    // получала тёмную рамку — блоки земли/травы «расчерчивались» сеткой.
+    const px = (x, y) => {
+      const i4 = (y * TILE + x) * 4;
+      return [img.data[i4], img.data[i4 + 1], img.data[i4 + 2], img.data[i4 + 3]];
+    };
+    // Собираем расширенный блок (CELL×CELL) и пишем его одним куском
+    const ext = new ImageData(CELL, CELL);
+    for (let ey = 0; ey < CELL; ey++) {
+      for (let ex = 0; ex < CELL; ex++) {
+        // координаты внутри тайла с зажимом на края
+        const tx = Math.min(TILE - 1, Math.max(0, ex - PAD));
+        const ty = Math.min(TILE - 1, Math.max(0, ey - PAD));
+        const c = px(tx, ty);
+        const di = (ey * CELL + ex) * 4;
+        ext.data[di] = c[0]; ext.data[di + 1] = c[1]; ext.data[di + 2] = c[2]; ext.data[di + 3] = c[3];
+      }
+    }
+    ctx.putImageData(ext, gx * CELL, gy * CELL);
   });
 
   // UV-координаты: возвращает [u0, v0, u1, v1] (в системе текстурных координат Three).
   // Атлас хранится в обычной сетке: ряд 0 — сверху холста.
   // Для CanvasTexture Three ставит flipY=true, поэтому v-координата инвертируется
   // уже при выборке: ряд 0 атласа окажется сверху. Вычисляем честно от этого.
+  //
+  // UV указывают на ВНУТРЕННИЕ 16×16 (минуя поля PAD): выборка на мип-уровнях
+  // может подмешивать поля, а они содержат те же крайние пиксели — шва нет.
   const uvOf = (name) => {
     const c = coords[name];
     if (!c) return [0, 0, 1 / ATLAS_COLS, 1 / ATLAS_COLS];
-    const u0 = c.gx / ATLAS_COLS;
-    const u1 = (c.gx + 1) / ATLAS_COLS;
+    const u0 = (c.gx * CELL + PAD) / ATLAS_SIZE;
+    const u1 = (c.gx * CELL + PAD + TILE) / ATLAS_SIZE;
     // при flipY=true текстура переворачивается: верхний ряд холста = v≈1
-    const vTop = 1 - c.gy / ATLAS_COLS;
-    const vBottom = 1 - (c.gy + 1) / ATLAS_COLS;
+    const vTop = 1 - (c.gy * CELL + PAD) / ATLAS_SIZE;
+    const vBottom = 1 - (c.gy * CELL + PAD + TILE) / ATLAS_SIZE;
     return [u0, vBottom, u1, vTop];
   };
 
-  return { canvas, uvOf, coords, tile: TILE };
+  return { canvas, uvOf, coords, tile: TILE, cell: CELL, pad: PAD };
 }

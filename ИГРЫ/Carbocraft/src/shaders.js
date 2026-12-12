@@ -19,16 +19,43 @@ const AERIAL_PARS = /* glsl */`
   uniform float uAerialStrength;
   uniform float uAerialFar;
   uniform vec3 uCamPos;
+  // Яркость света источников (факелы/светокамень). Свет хранится в отдельном
+  // атрибуте aLight (1 — у источника, ниже — дальше), поэтому настройка
+  // просто смешивает его с «без света»: 1 — как задумано, 0 — факелы не светят.
+  uniform float uLightGain;
   varying vec3 vAerialWorldPos;
+  varying float vBlockLight;
 `;
 
 const AERIAL_VERTEX = /* glsl */`
   // Мировая позиция: нужна для расстояния до камеры и смешивания с небом
   vAerialWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+  // Освещённость от факелов: 1 — полностью освещено, 0 — темно.
+  vBlockLight = aLight;
+`;
+
+// Атрибут aLight объявляется ТОЛЬКО в вершинном шейдере: AERIAL_PARS выше
+// вставляется в обе стадии, а `attribute` в фрагментном шейдере — ошибка
+// компиляции. Без этого объявления GLSL-программа не собиралась, three
+// откатывался на сломанный шейдер, и материалы (в первую очередь вода)
+// рендерились неправильно.
+const AERIAL_ATTRIB = /* glsl */`
+  attribute float aLight;
 `;
 
 const AERIAL_FRAGMENT = /* glsl */`
   {
+    // Свет факелов: aLight — множитель 0..1 поверх дневного света
+    // (0.06 без факела рядом, 1.0 у источника; см. lightMul в mesher.js).
+    // Настройка uLightGain смешивает его с «нет света»: 1 — как задумано,
+    // 0 — факелы не влияют, а сцена остаётся дневной.
+    // ВАЖНО: без факела множитель равен 1.0 — раньше здесь было
+    // mix(0.55, 1.0, bl) и вся сцена без факелов затемнялась почти вдвое.
+    float bl = clamp(vBlockLight * uLightGain, 0.0, 1.0);
+    // Дневной уровень 1.0, у факела до 1.06 — факел лишь чуть усиливает
+    // участок, а не «включает» свет.
+    gl_FragColor.rgb *= 1.0 + 0.06 * bl;
+
     float aerialDist = length(vAerialWorldPos - uCamPos);
     // smoothstep убирает жёсткую «полосу» перехода
     float aerialF = smoothstep(uAerialFar * 0.35, uAerialFar, aerialDist) * uAerialStrength;
@@ -41,39 +68,42 @@ const AERIAL_FRAGMENT = /* glsl */`
 `;
 
 // ---------- 2. Вода: волны и блики ----------
+//
+// ВАЖНО: вода теперь подключает и общий AERIAL_PARS (там уже объявлены
+// uTime, uCamPos и varying), поэтому в собственных блоках воды эти
+// объявления НЕ дублируются. Повторная декларация uniform/varying —
+// ошибка компиляции GLSL: программа не собиралась, и вода просто
+// не рисовалась (материал оставался «пустым»).
 
 const WATER_PARS_VERT = /* glsl */`
-  uniform float uTime;
-  uniform float uWaveAmp;
-  uniform float uWaveSpeed;
+  // uTime/uWaveSpeed приходят из AERIAL_PARS
   varying vec3 vWaterWorld;
-
-  // Сумма синусоид вместо текстуры нормалей: дёшево и без доп. ассетов
-  float waveHeight(vec2 p, float t) {
-    return sin(p.x * 0.7 + t * 1.3) * 0.5
-         + sin(p.y * 0.9 - t * 1.1) * 0.3
-         + sin((p.x + p.y) * 0.45 + t * 0.7) * 0.2;
-  }
 `;
 
 const WATER_PARS_FRAG = /* glsl */`
+  // uTime и uWaveSpeed приходят из createSharedUniforms (applyWaterShaders
+  // кладёт их в shader.uniforms), но AERIAL_PARS их НЕ объявляет: он вставляет
+  // только uSkyColor/uAerial*/uCamPos/uLightGain. Раньше объявления не было
+  // вовсе — шейдер не компилировался на этапе линковки программы, и вода
+  // не рисовалась. Повторно здесь их объявлять нельзя: если их когда-нибудь
+  // добавят в AERIAL_PARS, получится ошибка «redefinition».
   uniform float uTime;
-  uniform float uWaveAmp;
   uniform float uWaveSpeed;
+  uniform float uWaveAmp;
   uniform vec3 uSunDir;
   uniform vec3 uWaterTint;
   uniform vec3 uWaterHighlight;
-  uniform vec3 uCamPos;
+  // vWaterWorld объявлен в vertex-стадии; во фрагменте нужен свой varying
   varying vec3 vWaterWorld;
 `;
 
 const WATER_VERTEX = /* glsl */`
   {
-    // Волнуем только верх по мировой высоте: поверхность воды живая,
-    // но блоки под водой не двигаются.
-    vec4 wWorld = modelMatrix * vec4(transformed, 1.0);
-    float wh = waveHeight(wWorld.xz, uTime * uWaveSpeed);
-    transformed.y += wh * uWaveAmp;
+    // Волны — ТОЛЬКО в цвете/нормали, без сдвига вершин.
+    // Раньше здесь было transformed.y += waveHeight(worldXZ): функция считается
+    // от мировой позиции, а у общих рёбер соседних кубов XZ совпадает лишь
+    // приблизительно — края расходились, и поверхность воды распадалась на
+    // отдельные плитки с щелями. Геометрия воды обязана оставаться плоской.
     vWaterWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;
   }
 `;
@@ -89,15 +119,19 @@ const WATER_FRAGMENT = /* glsl */`
              + cos((p.x + p.y) * 0.45 + t * 0.7) * 0.09;
     vec3 waveN = normalize(vec3(-dx * uWaveAmp * 8.0, 1.0, -dz * uWaveAmp * 8.0));
 
-    // Блик: угол между нормалью волны и половинным вектором
+    // Блик: угол между нормалью волны и половинным вектором.
     vec3 viewDir = normalize(uCamPos - vWaterWorld);
     vec3 halfVec = normalize(viewDir + normalize(uSunDir));
     float spec = pow(max(dot(waveN, halfVec), 0.0), 80.0);
 
-    // Цвет воды: раньше подмешивали всего 22% собственного тона, и текстура
-    // давала серо-голубую плёнку. 45% + более глубокий тон дают читаемую воду.
-    gl_FragColor.rgb = mix(gl_FragColor.rgb, uWaterTint, 0.45);
-    gl_FragColor.rgb += uWaterHighlight * spec * 1.5;
+    // Цвет воды: лёгкое подмешивание собственного тона к текстуре.
+    // Было 0.55 — вода становилась плоской синей плёнкой, потому что тон
+    // (uWaterTint) почти перекрывал текстуру. 0.28 сохраняет и рисунок
+    // текстуры, и глубинный оттенок.
+    // Блик ослаблен и клампится: было +1.5*spec, и на солнце вода
+    // превращалась в белые пересвеченные пятна.
+    vec3 base = mix(gl_FragColor.rgb, uWaterTint, 0.28);
+    gl_FragColor.rgb = min(base + uWaterHighlight * spec * 0.25, vec3(1.0));
   }
 `;
 
@@ -107,6 +141,7 @@ const WATER_FRAGMENT = /* glsl */`
 export function createSharedUniforms(THREE) {
   return {
     uSkyColor: { value: new THREE.Color(0xcfe8f8).convertSRGBToLinear() },
+    uLightGain: { value: 1 },
     uAerialStrength: { value: 0.55 },
     uAerialFar: { value: 220 },
     uCamPos: { value: new THREE.Vector3() },
@@ -129,8 +164,8 @@ export function applyBlockShaders(material, shared) {
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, shared);
 
-    // varying нужен в обеих стадиях
-    shader.vertexShader = AERIAL_PARS + shader.vertexShader;
+    // varying нужен в обеих стадиях; attribute — только в вершинной
+    shader.vertexShader = AERIAL_ATTRIB + AERIAL_PARS + shader.vertexShader;
     shader.fragmentShader = AERIAL_PARS + shader.fragmentShader;
 
     injectAfter(shader, 'vertexShader', '#include <begin_vertex>', AERIAL_VERTEX);
@@ -157,11 +192,13 @@ export function applyWaterShaders(material, shared, waterUniforms) {
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, shared, waterUniforms);
 
-    shader.vertexShader = WATER_PARS_VERT + shader.vertexShader;
-    shader.fragmentShader = WATER_PARS_FRAG + shader.fragmentShader;
+    // Вода получает тот же механизм света источников, что и блоки: иначе
+    // факелы под водой не подсвечивали воду, а uLightGain игнорировался.
+    shader.vertexShader = AERIAL_ATTRIB + WATER_PARS_VERT + AERIAL_PARS + shader.vertexShader;
+    shader.fragmentShader = AERIAL_PARS + WATER_PARS_FRAG + shader.fragmentShader;
 
-    injectAfter(shader, 'vertexShader', '#include <begin_vertex>', WATER_VERTEX);
-    injectAfter(shader, 'fragmentShader', '#include <opaque_fragment>', WATER_FRAGMENT);
+    injectAfter(shader, 'vertexShader', '#include <begin_vertex>', AERIAL_VERTEX + WATER_VERTEX);
+    injectAfter(shader, 'fragmentShader', '#include <opaque_fragment>', AERIAL_FRAGMENT + WATER_FRAGMENT);
   };
   material.customProgramCacheKey = () => 'carbocraft-water';
   return material;
