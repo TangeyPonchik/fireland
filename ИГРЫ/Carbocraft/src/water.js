@@ -11,7 +11,7 @@
 // Свет: BFS-заливка от источников (факел 14, светокамень 15) в Uint8Array чанка.
 // Мешер берёт свет через светлый шейдинг граней — рядом с факелом светлее.
 
-import { B, BLOCKS, isLiquid, isPlant, lightOf, isOpenForWater } from './blocks.js';
+import { B, BLOCKS, isLiquid, isPlant, lightOf, isOpenForWater, lightPasses } from './blocks.js';
 // isOpenForWater — единая точка «что вода может залить».
 import { CHUNK, HEIGHT } from './world.js';
 
@@ -108,7 +108,11 @@ export class WaterSim {
       if (canHold(belowId)) {
         const fallLevel = src ? LEVEL : lv;
         world.setBlock(x, y - 1, z, B.WATER);
-        world.setWater(x, y - 1, z, fallLevel, src);
+        // Стремительный поток сверху — НЕ источник. Раньше сюда передавался
+        // src, и каждая клетка падающего столба становилась источником:
+        // вода бесконечно разливалась в стороны и не высыхала после сноса
+        // верхнего источника.
+        world.setWater(x, y - 1, z, fallLevel, false);
         this.wake(x, y - 1, z);
         changed++;
         continue;
@@ -120,7 +124,12 @@ export class WaterSim {
       // растекается — иначе она расползается у себя над головой, падает вниз
       // и затапливает всё вокруг источника по кругу.
       const belowSolid = belowId !== B.AIR && !canHold(belowId);
-      const canSpread = belowId === B.WATER || belowSolid;
+      // Вбок вода растекается только на твёрдой опоре. Раньше здесь
+      // принималась и вода снизу (belowId===WATER), из-за чего падающий
+      // поток в воздухе расползался в стороны на каждом уровне и превращался
+      // в висящий столб воды. Исключение — источник: ему можно растекаться
+      // по поверхности своей же водяной колонки.
+      const canSpread = belowSolid || (src && belowId === B.WATER);
       if (canSpread && lv > 1) {
         // Растекается на уровень lv-1 в любую сторону, где вода мельче или где
         // её нет. Второй проход не пишет `lv-1` в уже стоящие там более высокие
@@ -160,7 +169,10 @@ export class WaterSim {
           const nb = world.blockAt(x + dx, y, z + dz);
           if (nb !== B.WATER) continue;
           const nlv = world.waterLevelAt(x + dx, y, z + dz);
-          const feed = world.isWaterSource(x + dx, y, z + dz) ? LEVEL : Math.max(0, nlv - 1);
+          // Сосед всегда подпитывает только на уровень ниже себя. Раньше
+          // источник поднимал бокового соседа сразу до 8, и обычная вода
+          // становилась полновесной (не убывала с расстоянием и не высыхала).
+          const feed = Math.max(0, nlv - 1);
           if (feed > target) target = feed;
         }
       }
@@ -193,6 +205,11 @@ export function fillLight(world, chunk) {
   const flat = S * S;
   const queue = [];
   const lx = chunk.light;
+  // Кэш «пропускает ли блок свет» по id: 6 соседей × каждый шаг BFS.
+  const passCache = new Uint8Array(256);
+  for (let id = 0; id < 256; id++) passCache[id] = lightPasses(id) ? 1 : 0;
+  const BLOCK = new Uint8Array(256);
+  for (let id = 0; id < 256; id++) BLOCK[id] = BLOCKS[id] ? 1 : 0;
 
   const seed = (chunkX, chunkZ, blocks) => {
     const ox = chunkX * S, oz = chunkZ * S;
@@ -222,35 +239,35 @@ export function fillLight(world, chunk) {
   }
 
   let head = 0;
+  // Массив соседей переиспользуется: создавать его на каждом шаге BFS
+  // значило бы десятки тысяч массивов на один чанк.
+  const n = new Int32Array(6);
   while (head < queue.length) {
     const idx = queue[head++], lv = queue[head++];
     if (lv <= 1) continue;
     const nlv = lv - 1;
-    const x = idx % S, z = ((idx / S) | 0) % S, y = (idx / flat) | 0;
+    const x = idx % S;
+    const z = ((idx / S) | 0) % S;
+    const y = (idx / flat) | 0;
 
-    // Сосед по каждому из 6 направлений (без создания массивов на итерацию)
-    const n = [
-      x + 1 < S ? idx + 1 : -1,
-      x > 0 ? idx - 1 : -1,
-      z + 1 < S ? idx + S : -1,
-      z > 0 ? idx - S : -1,
-      y + 1 < HEIGHT ? idx + flat : -1,
-      y > 0 ? idx - flat : -1,
-    ];
+    // Сосед по каждому из 6 направлений. Граничные соседи (выход за чанк)
+    // не берём: пусть свет не «утекает» в неизвестность. Чанк на краю мира
+    // чуть темнее — это видно только на границе загрузки.
+    n[0] = x + 1 < S ? idx + 1 : -1;
+    n[1] = x > 0 ? idx - 1 : -1;
+    n[2] = z + 1 < S ? idx + S : -1;
+    n[3] = z > 0 ? idx - S : -1;
+    n[4] = y + 1 < HEIGHT ? idx + flat : -1;
+    n[5] = y > 0 ? idx - flat : -1;
     for (let k = 0; k < 6; k++) {
       const ni = n[k];
       if (ni < 0) continue;
       const nid = chunk.blocks[ni];
-      const opaque = nid !== B.AIR && BLOCKS[nid] && BLOCKS[nid].opaque;
-
-      // Озарить блок в любом случае: даже непрозрачный «видит» свет с той
-      // стороны, откуда он пришёл (иначе верх камня под факелом оставался
-      // чёрным, а тень от факела — резкой).
-      if (lx[ni] < nlv) {
-        lx[ni] = nlv;
-        // Через непрозрачный блок свет дальше НЕ идёт.
-        if (!opaque) queue.push(ni, nlv);
-      }
+      if (!BLOCK[nid]) continue;
+      if (!passCache[nid]) continue; // через непрозрачный блок свет не идёт
+      if (lx[ni] >= nlv) continue;
+      lx[ni] = nlv;
+      queue.push(ni, nlv);
     }
   }
   return chunk.light;

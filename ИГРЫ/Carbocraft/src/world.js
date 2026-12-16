@@ -104,6 +104,19 @@ export class World {
     return c.getLocal(x - cx * CHUNK, y, z - cz * CHUNK);
   }
 
+  // Свет источника в точке (0..15). Нужен мешеру, чтобы не рвать освещение
+  // на границе чанков: массив света принадлежит чанку, но факел рядом может
+  // стоять в соседнем.
+  lightAt(x, y, z) {
+    if (y < 0 || y >= HEIGHT) return 0;
+    const cx = Math.floor(x / CHUNK), cz = Math.floor(z / CHUNK);
+    const c = this.chunks.get(World.key(cx, cz));
+    if (!c || !c.light) return 0;
+    const lx = x - cx * CHUNK, lz = z - cz * CHUNK;
+    if (lx < 0 || lx >= CHUNK || lz < 0 || lz >= CHUNK) return 0;
+    return c.light[c.index(lx, y, lz)];
+  }
+
   setBlock(x, y, z, id) {
     if (y < 0 || y >= HEIGHT) return false;
     const cx = Math.floor(x / CHUNK), cz = Math.floor(z / CHUNK);
@@ -117,6 +130,36 @@ export class World {
     if (!m) { m = new Map(); this.edits.set(ckey, m); }
     m.set(World.bkey(lx, y, lz), id);
     if (id !== B.WATER) c.clearWater(lx, y, lz);
+    // Метаданные переживают только смену самого блока: новая ступень/дверь
+    // не должна наследовать поворот снесённого соседа.
+    c.meta[c.index(lx, y, lz)] = 0;
+    c.dirty = true;
+    if (lx === 0) this.markDirty(cx - 1, cz);
+    if (lx === CHUNK - 1) this.markDirty(cx + 1, cz);
+    if (lz === 0) this.markDirty(cx, cz - 1);
+    if (lz === CHUNK - 1) this.markDirty(cx, cz + 1);
+    return true;
+  }
+
+  // Метаданные клетки (поворот двери/ступени, «пол/потолок» плиты).
+  metaAt(x, y, z) {
+    if (y < 0 || y >= HEIGHT) return 0;
+    const cx = Math.floor(x / CHUNK), cz = Math.floor(z / CHUNK);
+    const c = this.chunks.get(World.key(cx, cz));
+    if (!c || !c.meta) return 0;
+    const lx = x - cx * CHUNK, lz = z - cz * CHUNK;
+    if (lx < 0 || lx >= CHUNK || lz < 0 || lz >= CHUNK) return 0;
+    return c.meta[c.index(lx, y, lz)];
+  }
+
+  setMeta(x, y, z, mv) {
+    if (y < 0 || y >= HEIGHT) return false;
+    const cx = Math.floor(x / CHUNK), cz = Math.floor(z / CHUNK);
+    const c = this.chunks.get(World.key(cx, cz));
+    if (!c) return false;
+    const lx = x - cx * CHUNK, lz = z - cz * CHUNK;
+    if (lx < 0 || lx >= CHUNK || lz < 0 || lz >= CHUNK) return false;
+    c.meta[c.index(lx, y, lz)] = mv & 7;
     c.dirty = true;
     if (lx === 0) this.markDirty(cx - 1, cz);
     if (lx === CHUNK - 1) this.markDirty(cx + 1, cz);
@@ -252,6 +295,15 @@ export class World {
           } else if (y > h - 6 && this.noise.value3(wx * 0.1, y * 0.1, wz * 0.1) > 0.82) {
             id = B.GRAVEL;
           }
+          // Глубинный камень ниже глубины 24 — пещеры выглядят «иным миром»,
+          // а светокамень/изумруды в MC-стиле ищутся в глубине.
+          if (id === B.STONE && y < 24) id = B.DEEPSLATE;
+          // Руды: медь-изумруд/уголь/железо назовём «искры» — два декоративных
+          // камня, которые «выколоты» из руды, попадаются в пещерах.
+          if (id === B.STONE || id === B.DEEPSLATE) {
+            const ore = this.oreAt(wx, y, wz);
+            if (ore) id = ore;
+          }
           if (id !== B.BEDROCK && this.isCave(wx, y, wz, h)) id = B.AIR;
           c.setLocal(lx, y, lz, id);
         }
@@ -272,9 +324,14 @@ export class World {
         if (h > WATER_LEVEL && !this.isCave(wx, h, wz, h)) {
           const r = this.noise.hash2(wx * 17 + 3, wz * 23 + 9);
           if (biome === 'plains' || biome === 'forest') {
-            const density = biome === 'forest' ? 0.55 : 0.22;
+            const density = biome === 'forest' ? 0.58 : 0.26;
             if (r < density) c.setLocal(lx, h + 1, lz, B.TALL_GRASS);
-            else if (r < density + 0.035) c.setLocal(lx, h + 1, lz, this.noise.hash2(wx, wz) > 0.5 ? B.FLOWER_RED : B.FLOWER_YELLOW);
+            else if (r < density + 0.05) c.setLocal(lx, h + 1, lz, this.noise.hash2(wx, wz) > 0.5 ? B.FLOWER_RED : B.FLOWER_YELLOW);
+          } else if (biome === 'snow' && r < 0.08) {
+            // Снежный биом: редкие «сугробы» — придают пустоши объём
+            c.setLocal(lx, h + 1, lz, B.SNOW);
+          } else if (biome === 'desert' && r < 0.02) {
+            c.setLocal(lx, h + 1, lz, B.TALL_GRASS);
           }
         }
       }
@@ -282,7 +339,18 @@ export class World {
 
     // Деревья (по одному-двум на чанк, с заходом за границы)
     this.plantTrees(c, ox, oz);
+    // Деревни: крошечные дома с дверями, ступенями и светильниками.
+    // Локация детерминирована от сида и координат, поэтому мир одинаков.
+    this.plantVillages(c, ox, oz);
     c.dirty = true;
+  }
+
+  // Руды: чем глубже, тем плотнее. Хеш от координат — без промежуточных объектов.
+  oreAt(wx, y, wz) {
+    const r = this.noise.hash3(wx * 3 + 1, y * 13 + 7, wz * 5 + 11);
+    if (y < 20 && r < 0.011) return B.SMOOTH_STONE;
+    if (y < 45 && r < 0.006) return B.ANDESITE;
+    return 0;
   }
 
   plantTrees(c, ox, oz) {
@@ -294,7 +362,10 @@ export class World {
         if (h <= WATER_LEVEL + 1) continue;
         if (this.isCave(wx, h, wz, h)) continue;
         const biome = biomeAt(wx, wz, this.noise, h, WATER_LEVEL);
-        const threshold = biome === 'forest' ? 0.955 : (biome === 'plains' ? 0.988 : 0.999);
+        // В снежном биоме хвойных нет — иначе «снежный лес» из зелёных дубов.
+        // Пустошь с редкими деревьями все равно лучше, чем пустая белая равнина.
+        const threshold = biome === 'forest' ? 0.95 : (biome === 'plains' ? 0.986 :
+          (biome === 'snow' ? 0.995 : 0.9995));
         if (r < threshold) continue;
 
         const trunkH = 5 + Math.floor(this.noise.hash2(wx + 5, wz + 11) * 3);
@@ -311,6 +382,135 @@ export class World {
           }
         }
         this.setTreeBlock(c, lx, top + 3, lz, B.LEAVES);
+      }
+    }
+  }
+
+  // ---------- Деревни ----------
+  // Крошечные поселения 3×3 чанка: дом 5×5 из досок с дверью, окном, ступенями
+  // и светильником на потолке; рядом — колодец из булыжника. Поселение бывает
+  // только на равнине, чтобы дом не «въезжал» в склон.
+  plantVillages(c, ox, oz) {
+    // Регион 48×48 блоков (3×3 чанка) — один шанс на деревню.
+    const R = 48;
+    const rx = Math.floor(ox / R), rz = Math.floor(oz / R);
+    const r = this.noise.hash2(rx * 97 + 13, rz * 71 + 29);
+    if (r > 0.30) return;
+    // Точка внутри региона, но не у края: дом 7×7 + запас.
+    const cx = rx * R + 16 + Math.floor(this.noise.hash2(rx * 31 + 5, rz * 53 + 3) * 16);
+    const cz = rz * R + 16 + Math.floor(this.noise.hash2(rx * 17 + 9, rz * 37 + 7) * 16);
+    // Попадает ли дом в этот чанк?
+    if (cx < ox - 8 || cx > ox + CHUNK + 8 || cz < oz - 8 || cz > oz + CHUNK + 8) return;
+    const h0 = this.continentAt(cx, cz);
+    if (h0 <= WATER_LEVEL + 1 || h0 > 58) return;
+    const biome = biomeAt(cx, cz, this.noise, h0, WATER_LEVEL);
+    if (biome !== 'plains' && biome !== 'forest') return;
+    this.buildHouse(c, ox, oz, cx, cz, h0);
+  }
+
+  // Поставить блок в ЛОКАЛЬНЫХ координатах чанка (всё вне чанка игнорируется —
+  // дом дорисует соседний чанк, поскольку точка считается от сида одинаково).
+  putLocal(c, lx, y, lz, id, mv = 0) {
+    if (lx < 0 || lx >= CHUNK || lz < 0 || lz >= CHUNK) return;
+    if (y < 1 || y >= HEIGHT) return;
+    c.setLocal(lx, y, lz, id);
+    if (mv) c.meta[c.index(lx, y, lz)] = mv & 7;
+  }
+
+  buildHouse(c, ox, oz, cx, cz, h0) {
+    const W = 3;   // половина дома (стены по ±3 => 7×7)
+    const H = 4;   // высота стен
+    const lx = (wx) => wx - ox, lz = (wz) => wz - oz;
+
+    // Нивелируем площадку: пол на h0, стены идут от h0+1 до h0+H.
+    for (let dx = -W; dx <= W; dx++) {
+      for (let dz = -W; dz <= W; dz++) {
+        const wx = cx + dx, wz = cz + dz;
+        const gx = lx(wx), gz = lz(wz);
+        if (gx < 0 || gx >= CHUNK || gz < 0 || gz >= CHUNK) continue;
+        // фундамент/пол
+        this.putLocal(c, gx, h0, gz, B.WOOD);
+        for (let y = h0 + 1; y <= h0 + H; y++) this.putLocal(c, gx, y, gz, B.AIR);
+        const edge = Math.abs(dx) === W || Math.abs(dz) === W;
+        if (!edge) continue;
+        // стены: по углам — брёвна, между — доски
+        const corner = Math.abs(dx) === W && Math.abs(dz) === W;
+        for (let y = h0 + 1; y <= h0 + H; y++) {
+          this.putLocal(c, gx, y, gz, corner ? B.LOG_COLUMN : B.PLANKS);
+        }
+      }
+    }
+    // Крыша: ступени из досок, серёдка — плиты.
+    const roofY = h0 + H + 1;
+    for (let dx = -W - 1; dx <= W + 1; dx++) {
+      for (let dz = -W - 1; dz <= W + 1; dz++) {
+        const gx = lx(cx + dx), gz = lz(cz + dz);
+        const rim = Math.max(Math.abs(dx), Math.abs(dz));
+        if (rim > W + 1) continue;
+    // Ступени: полка смотрит к центру дома — для северной/южной кромки
+    // (dz<0/dz>0) поворот по Z, для восточной/западной — по X. Раньше для
+    // всех кромок ставили один поворот, и крыша была «лесенкой» только с двух
+    // сторон.
+    const mv = Math.abs(dz) >= Math.abs(dx)
+      ? (dz < 0 ? 1 : 3)      // 1=+Z (внутрь), 3=−Z
+      : (dx < 0 ? 0 : 2);     // 0=+X, 2=−X
+        this.putLocal(c, gx, roofY, gz, rim === W + 1 || rim === W ? B.STAIRS_PLANKS : B.SLAB_STONE, rim === W + 1 || rim === W ? mv : 0);
+      }
+    }
+    // Дверь в южной стене (z = cz + W) — обе половины, как у игрока.
+    // Раньше здесь ставилась только нижняя половина БЕЗ поворота: игрок
+    // видел крошечную дверь в один блок, которая сбоку выглядела странно.
+    // Теперь это дверь в 2 блока, полотно у стены z=+W, петли у −Z.
+    // Полотно у внутренней стороны стены (meta 3 — у z=1 клетки, т.е. с
+    // внутренней стороны дома при стене на z=+W): раньше meta 0 ставило
+    // полотно у z=0 — снаружи стены, «врезанной» в кладку.
+    this.putLocal(c, lx(cx), h0 + 1, lz(cz + W), B.DOOR_OAK, 3);
+    this.putLocal(c, lx(cx), h0 + 2, lz(cz + W), B.DOOR_TOP, 3);
+    // Окна: стеклянная панель в двух стенах на уровне глаз.
+    this.putLocal(c, lx(cx - W), h0 + 2, lz(cz), B.PANE_GLASS, 0);
+    this.putLocal(c, lx(cx + W), h0 + 2, lz(cz), B.PANE_GLASS, 2);
+    // Светильник в доме: фонарь на стене над входом и на дальней стене.
+    // Игрок ставит фонари только документацией ПКМ, а в доме без света ночью
+    // было черно.
+    // Настенные фонари: meta = сторона стены (0=−X, 1=−Z, 2=+X, 3=+Z).
+    // Фонарь должен стоять в СОСЕДНЕЙ с стеной клетке, а не заменять саму
+    // стену: иначе при meta 3/1 он прикреплён к несуществующему соседу и
+    // висит в воздухе. Южная стена (z=+W): клетка внутри дома z=+W−1, стена
+    // от неё по +Z → meta 3. Северная (z=−W): клетка z=−W+1, стена по −Z → meta 1.
+    this.putLocal(c, lx(cx), h0 + H, lz(cz + W - 1), B.LAMP, 3);
+    this.putLocal(c, lx(cx), h0 + H, lz(cz - W + 1), B.LAMP, 1);
+    // Внутренние светильники ставим на пол (meta 0 — напольный вариант).
+    // Раньше они стояли на высоте h0+H без опоры и висели в воздухе.
+    this.putLocal(c, lx(cx), h0 + 1, lz(cz), B.LAMP);
+    this.putLocal(c, lx(cx - 2), h0 + 1, lz(cz - 2), B.LAMP);
+    // Крыльцо: ступени перед дверью, чтобы в дом можно было зайти.
+    this.putLocal(c, lx(cx), h0 + 1, lz(cz + W + 1), B.SLAB_STONE);
+    // Дорожка: тропа от двери наружу.
+    for (let k = 2; k <= 5; k++) {
+      const gx = lx(cx), gz = lz(cz + W + k);
+      if (gz < 0 || gz >= CHUNK) continue;
+      const gh = this.continentAt(cx, cz + W + k);
+      for (let y = gh + 1; y <= gh + 3; y++) this.putLocal(c, gx, y, gz, B.AIR);
+      this.putLocal(c, gx, gh, gz, B.PATH);
+    }
+    // Колодец: кольцо из булыжника, дно — вода-источник. Уровень пишем здесь же
+    // (массивы levels/sources живут в чанке и от «map» не зависят).
+    const wcx = cx + W + 4, wcz = cz - W - 2;
+    const wh = this.continentAt(wcx, wcz);
+    if (wh > WATER_LEVEL + 1 && wh <= 60) {
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          const gx = lx(wcx + dx), gz = lz(wcz + dz);
+          if (gx < 0 || gx >= CHUNK || gz < 0 || gz >= CHUNK) continue;
+          const middle = dx === 0 && dz === 0;
+          for (let y = wh + 1; y <= wh + 2; y++) this.putLocal(c, gx, y, gz, middle ? B.AIR : B.COBBLE);
+          if (middle) {
+            this.putLocal(c, gx, wh, gz, B.WATER);
+            c.setLevel(gx, wh, gz, 8, true);
+          } else {
+            this.putLocal(c, gx, wh, gz, B.COBBLE);
+          }
+        }
       }
     }
   }
@@ -334,6 +534,9 @@ export class Chunk {
     this.levels = new Uint8Array(CHUNK * HEIGHT * CHUNK);
     // Флаг «источник» для воды
     this.sources = new Uint8Array(CHUNK * HEIGHT * CHUNK);
+    // Метаданные клетки: поворот двери/ступени/лестницы, «пол/потолок» плиты.
+    // Отдельный массив, а не биты в id: id — это Uint8, расширять его нельзя.
+    this.meta = new Uint8Array(CHUNK * HEIGHT * CHUNK);
     // Свет источников (BFS), заполняется при сборке меша
     this.light = null;
     this.biome = null;

@@ -47,7 +47,9 @@ export function chunkMeshesFor(scene, world, chunk, materials, atlas, biomeTints
     m.position.set(ox, 0, oz);
     m.matrixAutoUpdate = false; m.updateMatrix();
     m.receiveShadow = true;
-    m.castShadow = false;
+    // Факел — тоже «растение» в мешере, поэтому тени от прозрачных крестов
+    // включаем: иначе столбик факела и его огонёк не отбрасывают тень вовсе.
+    m.castShadow = true;
     m.renderOrder = 2;
     scene.add(m);
     chunk.plantMesh = m;
@@ -71,8 +73,7 @@ export function chunkMeshesFor(scene, world, chunk, materials, atlas, biomeTints
     m.receiveShadow = true;
     // Вода рисуется ПОСЛЕ листвы и стекла: её материал не пишет глубину
     // (depthWrite:false), и если её меш попадёт раньше, земля/листва
-    // закрасят уже нарисованную воду. Раньше у воды был renderOrder = 1 —
-    // тот же, что у листвы, и она терялась то там, то тут.
+    // закрасят уже нарисованную воду.
     m.renderOrder = 4;
     scene.add(m);
     chunk.waterMesh = m;

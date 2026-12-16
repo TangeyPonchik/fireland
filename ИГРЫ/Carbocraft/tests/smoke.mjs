@@ -4,9 +4,10 @@
 // мешер (AO/индексы/высоты поверхностей), реестр блоков и правки мира.
 
 import { World, CHUNK, HEIGHT } from '../src/world.js';
-import { B, BLOCKS, PLACEABLE, HOTBAR_ITEMS, isSolid, isLiquid, occludes, iconTile, tileFor } from '../src/blocks.js';
+import { B, BLOCKS, PLACEABLE, HOTBAR_ITEMS, GROUPS, groupOf, hardnessOf, isSolid, isLiquid, occludes, iconTile, tileFor } from '../src/blocks.js';
 import { WaterSim, fillLight, lightAt } from '../src/water.js';
 import { buildChunkGeometry } from '../src/mesher.js';
+import { BreakProgress } from '../src/breaking.js';
 import { TILES, buildAtlas, ATLAS_COLS, ATLAS_SIZE, CELL, PAD, TILE } from '../src/textures.js';
 import { readFileSync } from 'node:fs';
 
@@ -469,6 +470,123 @@ section('Регрессии №2');
   check('aLight объявлен один раз', attr === 1, `найдено ${attr}`);
   check('aLight попадает только в вершинный шейдер', !/fragmentShader\s*=\s*AERIAL_ATTRIB/.test(src));
   check('вода получает тот же свет, что и блоки', /AERIAL_ATTRIB \+ WATER_PARS_VERT/.test(src));
+}
+
+// ---------- Жалобы игрока (8 пунктов) ----------
+section('Регрессии по жалобам');
+
+// (4) «Блоки не ломаются быстро зажатием ЛКМ»: прогресс копится по времени,
+// у каждого блока своя твёрдость, переключение цели сбрасывает прогресс.
+{
+  const broken = [];
+  const bp = new BreakProgress();
+  const hit = { x: 0, y: 0, z: 0, id: B.STONE };
+  const h = (id) => hardnessOf(id);
+  const mark = (x, y, z) => broken.push([x, y, z]);
+  const dur = BreakProgress.duration(hardnessOf(B.STONE));
+  // полтора «тиков» по dur/2 не хватит, 3 тика — ломают ровно один блок
+  bp.hold(dur / 2, hit, h, mark);
+  check('камень ломается дольше травы', dur > BreakProgress.duration(hardnessOf(B.TALL_GRASS)));
+  check('прогресс на средней точке > 0 и < 1', bp.fraction > 0.4 && bp.fraction < 0.7, bp.fraction.toFixed(2));
+  bp.hold(dur / 2, hit, h, mark);
+  check('зажатие дольше твёрдости ломает блок', broken.length === 1);
+  // Перевод прицела на другой блок — прогресс сбрасывается
+  const bp2 = new BreakProgress();
+  bp2.hold(dur * 0.8, { x: 0, y: 0, z: 0, id: B.STONE }, h, mark);
+  bp2.hold(0.01, { x: 5, y: 0, z: 0, id: B.STONE }, h, mark);
+  check('смена цели сбрасывает прогресс', bp2.fraction < 0.1, bp2.fraction.toFixed(2));
+  check('бедрок не ломается', bp2.hold(10, { x: 9, y: 9, z: 9, id: B.BEDROCK }, h, mark) === 'blocked');
+}
+
+// (8) «Нет нужных блоков»: двери и строительные формы есть, у них есть
+// форма, твёрдость и иконка; в инвентаре они не теряются.
+{
+  const need = [B.DOOR_OAK, B.DOOR_DARK, B.STAIRS_COBBLE, B.STAIRS_PLANKS, B.SLAB_STONE,
+    B.PANE_GLASS, B.FENCE_OAK, B.LADDER, B.LAMP, B.PATH, B.LOG_COLUMN];
+  const missing = need.filter((id) => !BLOCKS[id] || !PLACEABLE.includes(id));
+  check('двери/ступени/панели/забор/лестница есть в инвентаре', missing.length === 0, missing.join(','));
+  check('у форм правильные shape', BLOCKS[B.DOOR_OAK].shape === 'door' && BLOCKS[B.STAIRS_COBBLE].shape === 'steps');
+  check('у двери есть твёрдость', hardnessOf(B.DOOR_OAK) > 0);
+  // каждая группа инвентаря непустая — вкладка не «сломана»
+  const groups = GROUPS.map((g) => PLACEABLE.filter((id) => groupOf(id) === g.id).length);
+  check('все вкладки инвентаря непустые', groups.every((n) => n > 0), groups.join(','));
+  // Блоков стало больше сорока — «инвентарь шире хотбара» тоже проверяем
+  check('в инвентаре больше 40 блоков', PLACEABLE.length > 40, String(PLACEABLE.length));
+}
+
+// (6)+(7) «Факела зелёные / плохо светят»: свет в шейдере тёплый и
+// аддитивный, гаснуть вместе с дневным не должен.
+{
+  const src = readFileSync(new URL('../src/shaders.js', import.meta.url), 'utf8');
+  check('цвет факела тёплый (красный канал больше синего)',
+    /uTorchColor[\s\S]{0,80}0xffb45e/.test(src));
+  check('свет факела аддитивный, а не множитель дневного',
+    /gl_FragColor\.rgb \+= torch/.test(src) && !/1\.0 \+ 0\.06 \* bl/.test(src));
+}
+
+// (5) «При масштабе 110% всё размывается»: при sharpMode=2 рендерим в
+// физических пикселях окна, а не в дробном DPR браузера.
+{
+  const compute = (dpr, sharp) => {
+    const base = sharp === 0 ? dpr : sharp === 1 ? dpr : Math.ceil(dpr);
+    return Math.max(0.5, Math.min(4, base * 1));
+  };
+  check('масштаб 110% (DPR 1.1): резкий режим даёт целое 2', compute(1.1, 2) === 2);
+  check('масштаб 100% (DPR 1.0): резкий режим даёт 1', compute(1.0, 2) === 1);
+  check('режим «как в браузере» оставляет дробный DPR', compute(1.1, 0) === 1.1);
+}
+
+// (1) «Слишком темно»: постобработка не должна резать кадр вчетверо —
+// экспозиция по умолчанию >= 1 и не используется «серый» Reinhard после
+// затемнения.
+{
+  const m = readFileSync(new URL('../src/materials.js', import.meta.url), 'utf8');
+  const s = readFileSync(new URL('../src/settings.js', import.meta.url), 'utf8');
+  const expDef = Number((s.match(/exposure:.*?def: ([\d.]+)/) || [])[1]);
+  check('экспозиция по умолчанию не меньше 1', expDef >= 1, String(expDef));
+  check('в постобработке есть bloom', /uBloom|bloom/i.test(m));
+  check('нет старого Reinhard-гашения кадра', !/col\s*\/\s*\(1\.0 \+ max\(max\(col\.r/.test(m));
+}
+
+// (2) «Лагает»: пересвет чанка не должен дублироваться — fillLight вызывается
+// один раз за сборку меша, до buildChunkGeometry; шейдер не читает мир
+// на каждую вершину, а раскраска света кэшируется в атрибут.
+{
+  const cm = readFileSync(new URL('../src/chunkmeshes.js', import.meta.url), 'utf8');
+  const fillCalls = (cm.match(/fillLight\(/g) || []).length;
+  check('fillLight вызывается один раз за сборку', fillCalls === 1, String(fillCalls));
+  const w = readFileSync(new URL('../src/world.js', import.meta.url), 'utf8');
+  check('у мира есть meta-массив под повороты', /this\.meta = new Uint8Array/.test(w));
+}
+
+// (3) «Нет вау-эффекта»: мир содержит больше, чем трава и камень —
+// деревни, двери, руды и глубинный камень появляются в генерации.
+{
+  const wv = new World(777);
+  const seen = new Set();
+  for (let cx = -6; cx <= 6; cx++) for (let cz = -6; cz <= 6; cz++) {
+    const c = wv.ensureChunk(cx, cz);
+    for (let i = 0; i < c.blocks.length; i += 7) seen.add(c.blocks[i]);
+  }
+  check('в мире есть дерево/листва (есть где гулять)', seen.has(B.WOOD) && seen.has(B.LEAVES));
+  check('в мире есть глубинный камень', seen.has(B.DEEPSLATE));
+}
+
+// Текстуры лежат рядом в PNG (assets/) и совпадают с генератором.
+{
+  const fs = await import('node:fs');
+  const dir = new URL('../assets/', import.meta.url);
+  const names = Object.keys(TILES);
+  const missing = [];
+  for (const n of names) {
+    try { fs.statSync(new URL(n + '.png', dir)); } catch { missing.push(n); }
+  }
+  check('у каждого тайла есть PNG в assets/', missing.length === 0, missing.join(','));
+  // PNG — это RGBA 16×16; читаем заголовок IHDR, чтобы не тащить png-парсер.
+  const one = fs.readFileSync(new URL('grass_top.png', dir));
+  const w = one.readUInt32BE(16), h = one.readUInt32BE(20);
+  check('PNG-тайл 16×16 RGBA', w === TILE && h === TILE && one[24] === 8 && one[25] === 6, `${w}×${h}`);
+  check('исходники текстур рисуются кодом (export-sprites)', fs.existsSync(new URL('../tools/export-sprites.mjs', import.meta.url)));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

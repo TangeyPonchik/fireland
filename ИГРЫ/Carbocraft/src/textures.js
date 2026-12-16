@@ -2,9 +2,15 @@
 // Никаких внешних файлов — весь атлас рисуется кодом на Canvas.
 
 export const TILE = 16;          // размер тайла в пикселях
-export const PAD = 1;            // поля вокруг тайла (повтор крайних пикселей)
+// Поля вокруг тайла: 2 пикселя повтора края. 1 не хватало: мип-уровень
+// «в 4 раза меньше» усредняет 4×4 пикселя, и при поле в 1 пиксель крайние
+// тексели тайла всё равно подмешивали соседа — блоки расчерчивались сеткой.
+// 2 достаточно, чтобы каждый мип-уровень (кроме 4×4 и меньше) оставался
+// внутри своей ячейки, а UV берутся строго по внутренним 16×16.
+export const PAD = 2;
 export const CELL = TILE + PAD * 2; // шаг сетки в атласе
 export const ATLAS_COLS = 16;    // тайлов в ряду
+export const ATLAS_ROWS = 8;     // рядов в атласе (16×8 = 128 тайлов)
 export const ATLAS_SIZE = CELL * ATLAS_COLS;
 
 // Детерминированный ГПСЧ (mulberry32)
@@ -33,6 +39,20 @@ function put(img, x, y, hex, a = 255) {
   img.data[i + 1] = (hex >> 8) & 255;
   img.data[i + 2] = hex & 255;
   img.data[i + 3] = a;
+}
+
+// Прочитать пиксель тайла (для наложения: гипс поверх камня, тропа и т.п.)
+function get(img, x, y) {
+  const i = (y * TILE + x) * 4;
+  return [img.data[i], img.data[i + 1], img.data[i + 2], img.data[i + 3]];
+}
+
+// Смешать color поверх img с коэффициентом t (0..1). Используется для
+// «растительной» темы новых тайлов, чтобы не дублировать генераторы.
+function overlay(img, x, y, hex, t) {
+  const [r0, g0, b0, a0] = get(img, x, y);
+  const r1 = (hex >> 16) & 255, g1 = (hex >> 8) & 255, b1 = hex & 255;
+  put(img, x, y, (((r0 * (1 - t) + r1 * t) | 0) << 16) | (((g0 * (1 - t) + g1 * t) | 0) << 8) | ((b0 * (1 - t) + b1 * t) | 0), a0);
 }
 
 // Базовый «шумной» тайл: вариации яркости по пиксельному шуму.
@@ -531,24 +551,38 @@ function tileFurnaceSide(seed) {
   return img;
 }
 
-// Факел: тёмное древко снизу, язык пламени сверху — на прозрачном фоне
+// Факел: тонкая деревянная палочка (4 пикселя в ширину — четверть блока)
+// от самого низа до верха и огонёк в верхних 4 строках. Пустых строк над
+// огоньком нет: верх картинки = верх пламени (иначе на модели «кольцо» и
+// «пустота» над палочкой).
+// Направление: низ картинки (y=15) = основание, верх (y=0) = кончик огня.
+const TORCH_X0 = 6;   // палочка занимает x 6..9
+const TORCH_Y0 = 0;   // верх картинки
 function tileTorch(seed) {
   const img = new ImageData(TILE, TILE);
   const r = rng(seed);
   for (let y = 0; y < TILE; y++) for (let x = 0; x < TILE; x++) put(img, x, y, 0, 0);
-  // древко
-  for (let y = 7; y < TILE; y++) {
-    put(img, 7, y, shade(0x6b4a2a, 0.85 + r() * 0.2), 255);
-    put(img, 8, y, shade(0x5a3d22, 0.85 + r() * 0.2), 255);
+
+  // палочка: 4 пикселя, левый/правый край — тёмная обводка для объёма
+  for (let y = TORCH_Y0 + 4; y < TILE; y++) {
+    put(img, TORCH_X0 + 0, y, shade(0x5a3c1e, 0.92 + r() * 0.1));
+    put(img, TORCH_X0 + 1, y, shade(0x9a6b3c, 0.9 + r() * 0.16));
+    put(img, TORCH_X0 + 2, y, shade(0x8a5d31, 0.88 + r() * 0.16));
+    put(img, TORCH_X0 + 3, y, shade(0x4a3018, 0.92 + r() * 0.1));
   }
-  // пламя
+
+  // огонёк: 4×4 пикселя в самых верхних строках (y 0..3) — жёлтое ядро
+  // сверху, оранжевый низ
   const flame = [
-    [7, 3, 0xffd76a], [8, 3, 0xffc94a],
-    [6, 4, 0xffb03a], [7, 4, 0xfff0a8], [8, 4, 0xffcf5a], [9, 4, 0xffb03a],
-    [7, 5, 0xffa32e], [8, 5, 0xffa32e],
-    [7, 6, 0xff8a20], [8, 6, 0xff8a20],
+    [TORCH_Y0 + 0, 6, 9, 0xfff3b0],
+    [TORCH_Y0 + 1, 6, 9, 0xffd76a],
+    [TORCH_Y0 + 2, 6, 9, 0xffa63a],
+    [TORCH_Y0 + 3, 6, 9, 0xff8a2e],
   ];
-  for (const [x, y, hex] of flame) put(img, x, y, shade(hex, 0.95 + r() * 0.1), 255);
+  for (const [y, x0, x1, hex] of flame) {
+    for (let x = x0; x <= x1; x++) put(img, x, y, shade(hex, 0.94 + r() * 0.12));
+  }
+  put(img, 7, TORCH_Y0, 0xfffbe0); put(img, 8, TORCH_Y0, 0xfffbe0);
   return img;
 }
 
@@ -574,7 +608,10 @@ function tileGrate(seed) {
   const r = rng(seed);
   for (let y = 0; y < TILE; y++) {
     for (let x = 0; x < TILE; x++) {
-      const bar = x % 4 < 2 && y % 4 < 2;
+      // Прутки должны быть связной решёткой, а не набором отдельных
+      // квадратиков-шахматки: горизонтальные и вертикальные полосы
+      // пересекаются (ИЛИ), между ними остаются квадратные ячейки.
+      const bar = x % 4 < 2 || y % 4 < 2;
       if (bar) put(img, x, y, shade(0x4c4c4c, 1 + (r() - 0.5) * 0.12), 255);
       else put(img, x, y, 0x000000, 0);
     }
@@ -582,50 +619,268 @@ function tileGrate(seed) {
   return img;
 }
 
-// --- Атлас ---
+// --- Атлас: новые тайлы (формы и материалы) ---
 
-// Реестр тайлов: имя -> номер в атласе (сетка 16×16)
-export const TILES = {
-  stone: 0,
-  dirt: 1,
-  grass_top: 2,
-  grass_side: 3,
-  sand: 4,
-  wood_side: 5,
-  wood_top: 6,
-  leaves: 7,
-  water: 8,
-  bedrock: 9,
-  snow: 10,
-  planks: 11,
-  cobble: 12,
-  tall_grass: 13,
-  flower_red: 14,
-  flower_yellow: 15,
-  gravel: 16,
-  // новые строительные блоки
-  sandstone: 17,
-  sandstone_top: 18,
-  clay: 19,
-  smooth_stone: 20,
-  bricks: 21,
-  stone_bricks: 22,
-  mossy_cobble: 23,
-  granite: 24,
-  diorite: 25,
-  andesite: 26,
-  obsidian: 27,
-  prismarine: 28,
-  dark_planks: 29,
-  glass: 30,
-  ice: 31,
-  // функциональные блоки
-  furnace_front: 32,
-  furnace_side: 33,
-  torch: 34,
-  glowstone: 35,
-  grate: 36,
-};
+// Дверь: обычное полотно — вертикальные доски, две поперечины, ручка.
+// Тайл ЦЕЛИКОМ — одна сторона двери; верхняя половина (DOOR_TOP) берёт
+// верх тайла, нижняя — низ. Никаких «составных» половин: на клетку идёт
+// вся ширина.
+function tileDoor(seed, base, trim) {
+  const img = new ImageData(TILE, TILE);
+  const r = rng(seed);
+  const plank = (x, y, k = 1) => {
+    let v = (1 + (r() - 0.5) * 0.12) * k;
+    if (x % 5 === 0) v *= 0.78;
+    return shade(base, v);
+  };
+  for (let y = 0; y < TILE; y++) {
+    for (let x = 0; x < TILE; x++) put(img, x, y, plank(x, y));
+  }
+  // поперечины и ручка
+  for (let x = 0; x < TILE; x++) { put(img, x, 2, trim); put(img, x, 13, trim); }
+  put(img, 11, 7, trim); put(img, 11, 8, trim); put(img, 10, 8, trim);
+  put(img, 12, 7, shade(trim, 0.8)); put(img, 12, 8, shade(trim, 0.8));
+  return img;
+}
+
+// Верхняя половина двери: тот же генератор (в MC обе половины — одна
+// картинка; верх берёт верхние 8 строк, низ — нижние 8).
+function tileDoorTop(seed, base, trim) {
+  return tileDoor(seed, base, trim);
+}
+
+// Кровать (вид сверху), тайл 16×16: ВЕРХ картинки (y 0..5, v ≈ 1) — подушка,
+// ниже (y 5..15) — одеяло, по периметру — деревянная рама. Это целая кровать
+// в MC: изголовье берёт верх тайла (подушку), ноги — низ (одеяло), мешер
+// выбирает половину по направлению (bedTopUV в mesher.js). Боковые грани
+// кровати в mesher рисуются досками (не этой картинкой).
+const FRAME = 0x6d4a2c;
+function tileBed(seed) {
+  const img = new ImageData(TILE, TILE);
+  const r = rng(seed);
+  const frame = () => shade(FRAME, 0.95 + r() * 0.1);
+  // одеяло (всё поле)
+  for (let y = 0; y < TILE; y++) {
+    for (let x = 0; x < TILE; x++) {
+      if (x === 0 || y === 0 || x === TILE - 1 || y === TILE - 1) { put(img, x, y, frame()); continue; }
+      let v = 0.95 + r() * 0.08;
+      if ((x + y) % 5 === 0) v *= 0.9;
+      put(img, x, y, shade(0xb43a46, v));
+    }
+  }
+  // шов под подушкой
+  for (let x = 1; x < TILE - 1; x++) put(img, x, 6, shade(0x8f2f3a, 0.95));
+  // подушка: белая, в верхней части (y 1..5), с тенью по краям
+  for (let y = 1; y <= 5; y++) {
+    for (let x = 2; x <= 13; x++) {
+      const edge = x === 2 || x === 13 || y === 1 || y === 5;
+      const v = edge ? 0.86 + r() * 0.05 : 0.97 + r() * 0.04;
+      put(img, x, y, shade(0xf4f1e8, v));
+    }
+  }
+  return img;
+}
+
+// Стеклянная панель: рамка по краю и светлый диагональный блик. Полотно
+// НЕ почти-прозрачное: под панелью видно траву, и при альфе 36 панель
+// выглядела чёрным прямоугольником (трава за ней темнела из-за
+// непрозрачной рамки). Альфа полотна ~95 — «стекло», но читаемое.
+function tilePaneGlass(seed) {
+  const img = new ImageData(TILE, TILE);
+  const r = rng(seed);
+  for (let y = 0; y < TILE; y++) {
+    for (let x = 0; x < TILE; x++) {
+      const edge = x === 0 || y === 0 || x === TILE - 1 || y === TILE - 1;
+      if (edge) { put(img, x, y, shade(0xbcd8e6, 1 + (r() - 0.5) * 0.08), 235); continue; }
+      // блик по диагонали (как у стекла). Полотно почти непрозрачное (альфа
+      // 215): сквозь альфу 95 под панелью просвечивала трава, и панель
+      // читалась как тёмно-серая пластина, а не как стекло.
+      const glare = (x + y === 6) || (x + y === 7) || (x + y === 15);
+      put(img, x, y, shade(glare ? 0xe4f4ff : 0xc2e2f2, 1 + (r() - 0.5) * 0.05), glare ? 245 : 215);
+    }
+  }
+  return img;
+}
+
+// Забор: вертикальные доски (тянутся по высоте блока) без рамки.
+function tileFence(seed) {
+  const img = new ImageData(TILE, TILE);
+  const r = rng(seed);
+  for (let y = 0; y < TILE; y++) {
+    for (let x = 0; x < TILE; x++) {
+      let v = 1 + (r() - 0.5) * 0.14;
+      const joint = (x % 6 === 0);
+      if (joint) v *= 0.8;
+      put(img, x, y, shade(0xa8854f, v));
+    }
+  }
+  return img;
+}
+
+// Лестница: перекладины на фоне — прозрачные щели между ступеньками.
+function tileLadder(seed) {
+  const img = new ImageData(TILE, TILE);
+  const r = rng(seed);
+  for (let y = 0; y < TILE; y++) {
+    for (let x = 0; x < TILE; x++) put(img, x, y, 0, 0);
+  }
+  for (let y = 0; y < TILE; y++) { put(img, 2, y, shade(0x8b6b43, 0.95 + r() * 0.1)); put(img, 13, y, shade(0x8b6b43, 0.95 + r() * 0.1)); }
+  for (let y = 3; y < TILE; y += 5) {
+    for (let x = 3; x < 13; x++) put(img, x, y, shade(0xa8854f, 0.95 + r() * 0.1));
+  }
+  return img;
+}
+
+// Фонарь: тайл 16×16 БЕЗ прозрачных полей — железная рамка по самому краю
+// (2 пикселя) и светящееся стекло внутри. Коробка ½×½×½ в модели (emitLamp),
+// так что грань = вся картинка = рамка по контуру + стекло. Раньше по краю
+// тайла было прозрачное поле 2 px — на коробке получались «дырки» по
+// контуру и было видно пустоту внутри.
+function tileLamp(seed) {
+  const img = new ImageData(TILE, TILE);
+  const r = rng(seed + 17);
+  const IRON = 0x4a4d52;
+  for (let y = 0; y < TILE; y++) {
+    for (let x = 0; x < TILE; x++) {
+      const edge = x < 2 || y < 2 || x > TILE - 3 || y > TILE - 3;
+      if (edge) {
+        const hi = x === 0 || y === 0 ? 1.25 : 1;
+        const rivet = (x === 1 || x === TILE - 2) && (y === 1 || y === TILE - 2);
+        put(img, x, y, shade(rivet ? 0x6f7378 : IRON, hi * (0.94 + r() * 0.1)));
+        continue;
+      }
+      const d = Math.hypot(x - 7.5, y - 7.5) / 6;
+      const v = 1.15 - d * 0.4 + (r() - 0.5) * 0.08;
+      put(img, x, y, shade(0xffd978, Math.max(0.7, v)));
+    }
+  }
+  put(img, 5, 5, 0xfff8dc); put(img, 6, 5, 0xfff8dc); put(img, 5, 6, 0xfff8dc);
+  return img;
+}
+
+// Крепление фонаря (когда он висит на стене): деревянный кронштейн и
+// железо дужек — узкая полоса в нижней части тайла, чтобы модель-скоба
+// (emitWallLamp в mesher.js) не растягивала на брусок весь тайл фонаря.
+function tileLampItem(seed) {
+  const img = new ImageData(TILE, TILE);
+  const r = rng(seed);
+  for (let y = 0; y < TILE; y++) for (let x = 0; x < TILE; x++) put(img, x, y, 0, 0);
+  // деревянный кронштейн вдоль низа картинки
+  for (let x = 1; x <= 14; x++) {
+    put(img, x, 13, shade(0x4a3018, 0.9 + r() * 0.1));
+    put(img, x, 14, shade(0x8a5d31, 0.9 + r() * 0.15));
+  }
+  // железная скоба
+  for (let x = 11; x <= 13; x++) put(img, x, 15, shade(0x4a4d52, 0.95 + r() * 0.1));
+  return img;
+}
+
+// Гипс: почти белый с мелкой шероховатостью и точечными пятнами.
+function tilePlaster(seed) {
+  const img = new ImageData(TILE, TILE);
+  noisyTile(img, 0xe8e2d4, seed, 0.05, (x, y, hex, rand) => {
+    if (rand() > 0.94) return shade(hex, 0.94);
+    return hex;
+  });
+  return img;
+}
+
+// Известняк: тёплый светло-серый, с тонкими горизонтальными жилками.
+function tileLimestone(seed) {
+  const img = new ImageData(TILE, TILE);
+  const r = rng(seed);
+  for (let y = 0; y < TILE; y++) {
+    for (let x = 0; x < TILE; x++) {
+      let v = 1 + (r() - 0.5) * 0.09;
+      if ((y % 5 === 0) && r() > 0.45) v *= 0.93;
+      put(img, x, y, shade(0xcfc6b2, v));
+    }
+  }
+  return img;
+}
+
+// Сланцевая плитка: тёмные пластины с тонкими швами.
+function tileSlate(seed) {
+  const img = new ImageData(TILE, TILE);
+  const r = rng(seed);
+  for (let y = 0; y < TILE; y++) {
+    const row = (y / 4) | 0;
+    const off = (row % 2) * 8;
+    for (let x = 0; x < TILE; x++) {
+      let v = 1 + (r() - 0.5) * 0.08;
+      if (y % 4 === 0 || (x + off) % 8 === 0) v *= 0.75;
+      put(img, x, y, shade(0x4a5058, v));
+    }
+  }
+  return img;
+}
+
+// Тропа: утрамбованная земля сверху — темнеющая в «ложбинку».
+function tilePathTop(seed) {
+  const img = tileDirt(seed);
+  const r = rng(seed + 5);
+  for (let y = 0; y < TILE; y++) {
+    for (let x = 0; x < TILE; x++) {
+      const v = 0.86 + (r() - 0.5) * 0.1;
+      const [pr, pg, pb] = get(img, x, y);
+      put(img, x, y, ((pr * v) | 0) << 16 | ((pg * v) | 0) << 8 | ((pb * v) | 0));
+    }
+  }
+  // редкие камешки
+  for (let i = 0; i < 6; i++) put(img, (r() * TILE) | 0, (r() * TILE) | 0, 0x8f8578);
+  return img;
+}
+
+// Глубинный камень: тёмный сланец в крапинку.
+function tileDeepslate(seed) {
+  const img = new ImageData(TILE, TILE);
+  noisyTile(img, 0x3d4046, seed, 0.18, (x, y, hex, rand) => {
+    if (rand() > 0.86) return shade(hex, 0.8);
+    if (rand() > 0.92) return shade(hex, 1.25);
+    return hex;
+  });
+  return img;
+}
+
+// Стекло в раме: то же стекло, но с яркой рамой — «эффектный» край окна.
+function tileGlassFrame(seed) {
+  const img = tileGlass(seed);
+  const r = rng(seed + 3);
+  for (let i = 0; i < TILE; i++) {
+    put(img, i, 0, shade(0xf2f6fa, 1 + (r() - 0.5) * 0.05), 235);
+    put(img, i, TILE - 1, shade(0xe6f0f6, 1 + (r() - 0.5) * 0.05), 235);
+    put(img, 0, i, shade(0xf2f6fa, 1 + (r() - 0.5) * 0.05), 235);
+    put(img, TILE - 1, i, shade(0xe6f0f6, 1 + (r() - 0.5) * 0.05), 235);
+  }
+  return img;
+}
+
+// Выщербленный каменный кирпич: та же кладка с трещинами.
+function tileStoneBricksCracked(seed) {
+  const img = tileStoneBricks(seed);
+  const r = rng(seed + 11);
+  let x = 3 + ((r() * 10) | 0), y = 1 + ((r() * TILE) | 0);
+  for (let i = 0; i < 14; i++) {
+    if (x >= 0 && x < TILE && y >= 0 && y < TILE) put(img, x, y, 0x5a5a5a);
+    x += r() > 0.5 ? 1 : -1;
+    y += r() > 0.4 ? 1 : 0;
+  }
+  return img;
+}
+
+// Бревно без коры: светлее бок, вертикальные волокна.
+function tileLogSide(seed) {
+  const img = new ImageData(TILE, TILE);
+  const r = rng(seed);
+  for (let y = 0; y < TILE; y++) {
+    for (let x = 0; x < TILE; x++) {
+      let v = 1 + (r() - 0.5) * 0.1;
+      if (x % 4 === 0) v *= 0.9;
+      put(img, x, y, shade(0xb39a72, v));
+    }
+  }
+  return img;
+}
 
 export const TILE_DEFS = [
   ['stone', () => tileStone(11)],
@@ -665,13 +920,39 @@ export const TILE_DEFS = [
   ['torch', () => tileTorch(393)],
   ['glowstone', () => tileGlowstone(405)],
   ['grate', () => tileGrate(417)],
+
+  // --- формы и новые материалы ---
+  ['door_oak', () => tileDoor(429, 0xb08d56, 0x6d6f74)],
+  ['door_dark', () => tileDoor(441, 0x6d4a2c, 0x8f9298)],
+  // Верхняя половина двери берёт ТУ ЖЕ картинку, что нижняя (как в MC):
+  // отдельный тайл-дубль не нужен и давал несовпадение половинок.
+  ['door_oak_top', () => tileDoor(429, 0xb08d56, 0x6d6f74)],
+  ['bed', () => tileBed(443)],
+  ['lamp_item', () => tileLampItem(445)],
+  ['pane_glass', () => tilePaneGlass(453)],
+  ['fence_oak', () => tileFence(465)],
+  ['ladder', () => tileLadder(477)],
+  ['lamp', () => tileLamp(489)],
+  ['plaster', () => tilePlaster(501)],
+  ['limestone', () => tileLimestone(513)],
+  ['slate', () => tileSlate(525)],
+  ['path_top', () => tilePathTop(537)],
+  ['deepslate', () => tileDeepslate(549)],
+  ['glass_frame', () => tileGlassFrame(561)],
+  ['stone_bricks_cracked', () => tileStoneBricksCracked(573)],
+  ['log_side', () => tileLogSide(585)],
 ];
+
+// Реестр тайлов: имя -> номер в атласе. Номер — позиция в TILE_DEFS, поэтому
+// добавить тайл можно одной строкой, без правки второго списка (раньше два
+// списка расходились, и забытая строка в TILES давала «пустой» блок).
+export const TILES = Object.fromEntries(TILE_DEFS.map(([name], i) => [name, i]));
 
 // Строит атлас на canvas и возвращает { canvas, uvOf(name) }
 export function buildAtlas() {
   const canvas = document.createElement('canvas');
   canvas.width = ATLAS_SIZE;
-  canvas.height = ATLAS_SIZE;
+  canvas.height = CELL * ATLAS_ROWS;
   const ctx = canvas.getContext('2d');
   ctx.imageSmoothingEnabled = false;
 
@@ -714,16 +995,17 @@ export function buildAtlas() {
   //
   // UV указывают на ВНУТРЕННИЕ 16×16 (минуя поля PAD): выборка на мип-уровнях
   // может подмешивать поля, а они содержат те же крайние пиксели — шва нет.
+  const height = canvas.height;
   const uvOf = (name) => {
     const c = coords[name];
-    if (!c) return [0, 0, 1 / ATLAS_COLS, 1 / ATLAS_COLS];
+    if (!c) return [0, 0, 1 / ATLAS_COLS, TILE / height];
     const u0 = (c.gx * CELL + PAD) / ATLAS_SIZE;
     const u1 = (c.gx * CELL + PAD + TILE) / ATLAS_SIZE;
     // при flipY=true текстура переворачивается: верхний ряд холста = v≈1
-    const vTop = 1 - (c.gy * CELL + PAD) / ATLAS_SIZE;
-    const vBottom = 1 - (c.gy * CELL + PAD + TILE) / ATLAS_SIZE;
+    const vTop = 1 - (c.gy * CELL + PAD) / height;
+    const vBottom = 1 - (c.gy * CELL + PAD + TILE) / height;
     return [u0, vBottom, u1, vTop];
   };
 
-  return { canvas, uvOf, coords, tile: TILE, cell: CELL, pad: PAD };
+  return { canvas, uvOf, coords, tile: TILE, cell: CELL, pad: PAD, height };
 }

@@ -145,7 +145,7 @@ export function createMenuUI({ onPlay, onApplySettings, onResetSettings, getStat
   }
 
   function show(el) {
-    for (const e of [mainmenuEl, settingsEl, aboutEl]) if (e) e.classList.add('hidden');
+    for (const e of [mainmenuEl, settingsEl, aboutEl, pauseEl]) if (e) e.classList.add('hidden');
     if (el) el.classList.remove('hidden');
     syncPlayerLock();
   }
@@ -175,8 +175,8 @@ export function createMenuUI({ onPlay, onApplySettings, onResetSettings, getStat
   $('mm-settings').addEventListener('click', openSettings);
   $('mm-about').addEventListener('click', openAbout);
 
-  $('st-back').addEventListener('click', () => show(mainmenuEl));
-  $('about-back').addEventListener('click', () => show(mainmenuEl));
+  $('st-back').addEventListener('click', () => show(onSettingsBackTarget()));
+  $('about-back').addEventListener('click', () => show(onSettingsBackTarget()));
 
   $('st-reset').addEventListener('click', () => {
     resetSaved();
@@ -217,7 +217,7 @@ export function createMenuUI({ onPlay, onApplySettings, onResetSettings, getStat
 
   // Версия в углу главного меню
   const verEl = $('mm-version');
-  if (verEl) verEl.textContent = `v1.1 · ${getStats().blocks} ${plural(getStats().blocks, 'блок', 'блока', 'блоков')}`;
+  if (verEl) verEl.textContent = `v1.2 · ${getStats().blocks} ${plural(getStats().blocks, 'блок', 'блока', 'блоков')}`;
 
   return {
     values: () => values,

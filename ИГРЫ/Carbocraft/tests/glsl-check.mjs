@@ -94,7 +94,9 @@ for (const [progName, stages] of Object.entries(programs)) {
     while ((m2 = DECL.exec(stages[st]))) declared.add(m2[3]);
   }
   const used = new Set();
-  const IDENT = /\b(aLight|vBlockLight|vAerialWorldPos|vWaterWorld|uLightGain|uWaveAmp)\b/g;
+  // Раскраска факелов теперь идёт через uTorchColor/uTorchPower/uDay — их
+  // тоже проверяем: забытое объявление даёт ошибку компиляции.
+  const IDENT = /\b(aLight|vBlockLight|vAerialWorldPos|vWaterWorld|uTorchColor|uTorchPower|uDay|uWaveAmp)\b/g;
   for (const st of ['vertex', 'fragment']) {
     let m3; IDENT.lastIndex = 0;
     while ((m3 = IDENT.exec(stages[st]))) used.add(m3[1]);

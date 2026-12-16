@@ -1,10 +1,16 @@
 // Игрок: плавное управление в духе Minecraft — инерция, ускорение, приседание.
 
 import * as THREE from 'three';
-import { isSolid, B } from './blocks.js';
+import { isSolid, B, isClimbable, collisionBoxes } from './blocks.js';
 import { HEIGHT } from './world.js';
 
 const WATER_ID = B.WATER;
+// Скорость лазанья по лестнице (как в MC: ~2.35 блока/сек вверх, вниз
+// быстрее — сползаем).
+const CLIMB_SPEED = 2.4;
+// Допуск AABB: касание гранью — ещё не столкновение (иначе игрок «прилипал»
+// бы к плитам/ступеням и не мог на них встать).
+const EPS_DOOR_AABB = 1e-4;
 
 const WIDTH = 0.6;
 const BODY_H = 1.8;
@@ -51,8 +57,13 @@ export class Player {
     this.pitch = 0;
     this.onGround = false;
     this.inWater = false;
+    this.onLadder = false;
     this.flying = false;
     this.crouching = false;
+    // Желание присесть (клавиша зажата) и фактический присед. Фактический
+    // не снимается, пока над головой потолок: иначе игрок «выпрямлялся бы»
+    // в потолок и проваливался в него.
+    this.wantCrouch = false;
     this.sprinting = false;
     this.enabled = false;
     this.keys = new Set();
@@ -129,7 +140,14 @@ export class Player {
     // Проверка — по паузе и UI, а не по enabled: раньше клик по игре после
     // случайной потери pointer lock не возвращал WASD.
     dom.addEventListener('mousedown', () => {
-      if (this.uiOpen || this.paused) return;
+      // В инвентаре/настройках клик по холсту — не игровой. В обычной паузе
+      // клик по холсту возвращает управление (main.js startPlaying снимает
+      // pause), поэтому здесь пускаем дальше и включаем enabled.
+      if (this.uiOpen || this.lockedOut) return;
+      if (this.paused) {
+        if (this.onResumeFromPause) this.onResumeFromPause();
+        return;
+      }
       this.enabled = true;
       if (document.pointerLockElement !== dom) this.tryLock();
     });
@@ -249,6 +267,10 @@ export class Player {
     this.camera.rotation.order = 'YXZ';
     this.camera.rotation.y = this.yaw;
     this.camera.rotation.x = this.pitch;
+    // Качение при ходьбе (лёгкое): мир «отвечает» на движение.
+    this.camera.rotation.z = Math.cos(this._bob * 0.5) * 0.0035 * Math.min(1, speed / 4);
+    // Бег: чуть шире угол обзора и сильнее покачивание — ощущение скорости.
+    this.camera.updateMatrixWorld();
   }
 
   lookDirection() {
@@ -256,8 +278,21 @@ export class Player {
   }
 
   collides(px, py, pz) {
+    // Приседание (Shift) — как в MC: уже в кадре под потолком и на краю
+    // блока можно присесть, а если голова уже упирается — не встать, пока
+    // не отойдёшь.
+    let hh = this.bodyHeight;
+    if (this.wantCrouch && !this.flying && hh > CROUCH_H) {
+      if (this.collidesWith(px, py, pz, CROUCH_H)) hh = CROUCH_H;
+    } else if (!this.wantCrouch && hh < BODY_H && this.collidesWith(px, py, pz, BODY_H)) {
+      hh = CROUCH_H;
+    }
+    return this.collidesWith(px, py, pz, hh);
+  }
+
+  // Проверка коллизии для заданной высоты тела (двери — по своему полотну).
+  collidesWith(px, py, pz, h) {
     const w = this.world;
-    const h = this.bodyHeight;
     const minX = Math.floor(px - WIDTH / 2 + EPS);
     const maxX = Math.floor(px + WIDTH / 2 - EPS);
     const minY = Math.floor(py + EPS);
@@ -271,11 +306,60 @@ export class Player {
           if (y < 0) return true;
           if (y >= HEIGHT) continue;
           const id = w.blockAt(x, y, z);
-          // Решётка — проницаема для воды, а не для игрока: solid:true,
-          // но вода должна течь сквозь неё (см. blocks.js open).
-          if (isSolid(id)) return true;
+          if (id === B.AIR || !isSolid(id)) continue;
+          // Форма блока — не обязательно полный куб: проверяем настоящие
+          // коробки (плита/ступени/кровать/дверь/панель/забор/фонарь/факел).
+          // Раньше любой solid-блок считался кубом — из-за этого неполные
+          // блоки были «невидимыми стенами» на всю клетку: на плиту нельзя
+          // встать, к двери не подойти, под лестницу не пройти.
+          const meta = w.metaAt ? w.metaAt(x, y, z) : 0;
+          const boxes = collisionBoxes(id, meta, {
+            neighbor: (dx, dz) => w.blockAt(x + dx, y, z + dz),
+          });
+          for (let i = 0; i < boxes.length; i++) {
+            const b = boxes[i];
+            const bx0 = x + b[0], by0 = y + b[1], bz0 = z + b[2];
+            const bx1 = x + b[3], by1 = y + b[4], bz1 = z + b[5];
+            if (px + WIDTH / 2 > bx0 + EPS_DOOR_AABB && px - WIDTH / 2 < bx1 - EPS_DOOR_AABB &&
+                py + h > by0 + EPS_DOOR_AABB && py < by1 - EPS_DOOR_AABB &&
+                pz + WIDTH / 2 > bz0 + EPS_DOOR_AABB && pz - WIDTH / 2 < bz1 - EPS_DOOR_AABB) return true;
+          }
         }
     return false;
+  }
+
+  // Лестница: лист у стены (meta 0=−X, 1=−Z, 2=+X, 3=+Z — сторона стены).
+  // В MC «держится» за лестницу, если тело смотрит на неё (W) и стоит
+  // вплотную к стене: лезем ВВЕРХ, если голова не упёрлась в блок, иначе
+  // — вперёд по стене. Без ввода — сползаем вниз (медленно).
+  // Возвращает {m,x,y,z, dirX, dirZ, wallX, wallZ} для клетки, где сейчас
+  // находится тело (по ногам и по голове), или null.
+  climbCheck(px, py, pz, h = this.bodyHeight) {
+    const w = this.world;
+    const y0 = Math.floor(py + 0.01), y1 = Math.floor(py + h - 0.01);
+    const minX = Math.floor(px - WIDTH / 2 + EPS), maxX = Math.floor(px + WIDTH / 2 - EPS);
+    const minZ = Math.floor(pz - WIDTH / 2 + EPS), maxZ = Math.floor(pz + WIDTH / 2 - EPS);
+    // Как в MC: лазим, если лестница есть в клетке, где находится тело
+    // (ноги или голова) — без «полосы» у стены. Лестница и так висит на
+    // стене: подойти к ней вплотную нельзя (стена мешает), поэтому
+    // «близость» и так есть. Порог 0.12 оставлял игрока без лазанья, когда
+    // его центр стоял чуть дальше от стены, чем 0.38 — отсюда «нельзя
+    // подняться, а назад держит».
+    for (let y = y0; y <= y1; y++) {
+      for (let x = minX; x <= maxX; x++) {
+        for (let z = minZ; z <= maxZ; z++) {
+          if (!isClimbable(w.blockAt(x, y, z))) continue;
+          const m = w.metaAt ? (w.metaAt(x, y, z) & 3) : 0;
+          const d = m === 0 ? [-1, 0] : m === 2 ? [1, 0] : m === 1 ? [0, -1] : [0, 1];
+          // Тело «на лестнице», если оно в той же клетке или тянется к
+          // стене: центр дальше от стены, чем на 0.25 — всё равно считаем
+          // игрока на лестнице, пока он не отошёл на пол-клетки.
+          const local = d[0] ? (px - (x + 0.5)) * d[0] : (pz - (z + 0.5)) * d[1];
+          if (local > -0.2) return { m, x, y, z, dirX: d[0], dirZ: d[1] };
+        }
+      }
+    }
+    return null;
   }
 
   // Есть ли вода в ногах/поясе игрока
@@ -315,10 +399,21 @@ export class Player {
     if (k.has('ArrowRight')) this.yaw -= dt * 1.8;
 
     // Бег включается ТОЛЬКО двойным W (см. обработчик keydown ниже).
-    // Shift бегом не управляет — он оставлен для снижения в полёте.
     // Здесь лишь снимаем бег, если игрок перестал идти вперёд.
     if (fwd <= 0) this.sprinting = false;
-    this.crouching = (k.has('ControlLeft') || k.has('ControlRight')) && !this.flying;
+    // Присед — на Shift (как в MC). Ctrl тоже работает: он был в игре раньше,
+    // и игрокам с привычкой к нему не нужно переучиваться. В полёте Shift —
+    // снижение, приседа там нет.
+    this.wantCrouch = !this.flying &&
+      (k.has('ShiftLeft') || k.has('ShiftRight') || k.has('ControlLeft') || k.has('ControlRight'));
+    if (this.wantCrouch) this.crouching = true;
+    else if (this.crouching && !this.collides(this.pos.x, this.pos.y, this.pos.z)) this.crouching = false;
+    if (this.flying) this.crouching = false;
+
+    // Лестница: полоса у стены. Пока игрок в ней — он медленно сползает и
+    // может лезть вверх (Space/W) и вниз (Shift/Ctrl).
+    const ladder = this.flying ? null : this.climbCheck(this.pos.x, this.pos.y, this.pos.z, this.bodyHeight);
+    this.onLadder = !!ladder;
 
     const sin = Math.sin(this.yaw), cos = Math.cos(this.yaw);
     let wx = (-sin * fwd + cos * side);
@@ -342,10 +437,11 @@ export class Player {
       this.vel.z += (desiredZ - this.vel.z) * Math.min(1, a * dt);
     } else {
       const baseWalk = this.tuning.walkSpeed;
-      // присед и бег масштабируются от базовой скорости ходьбы
+      // присед и бег масштабируются от базовой скорости ходьбы; на лестнице
+      // шаг медленнее, чтобы не «съезжать» с неё боком
       const maxSpeed = this.crouching
         ? baseWalk * (CROUCH_SPEED / WALK_SPEED)
-        : (this.sprinting ? baseWalk * SPRINT_FACTOR : baseWalk);
+        : (this.sprinting ? baseWalk * SPRINT_FACTOR : baseWalk) * (ladder ? 0.6 : 1);
       const desiredX = wx * maxSpeed, desiredZ = wz * maxSpeed;
       const accel = this.onGround ? GROUND_ACCEL : AIR_ACCEL;
 
@@ -376,7 +472,26 @@ export class Player {
         this.onGround = false;
       }
 
-      if (this.inWater) {
+      // Лестница (как в MC): W/Space — вверх, Shift/Ctrl — вниз, без ввода —
+      // медленно сползаем. «Прилипание» к лестнице проверяем заново на
+      // КАЖДОМ кадре после вероятного сдвига, а не по старой позиции: иначе
+      // после первого шага игрок «уезжал» из полосы и падал.
+      this._ladderHolds = false;
+      const lad = ladder;
+      if (lad) {
+        const up = k.has('Space') || k.has('KeyW');
+        const down = this.wantCrouch || k.has('KeyS');
+        // вверх — если над головой нет блока
+        const blocked = this.collidesWith(this.pos.x, this.pos.y + 0.2, this.pos.z, this.bodyHeight);
+        if (up && !blocked) this.vel.y = CLIMB_SPEED;
+        else if (down) this.vel.y = this.onGround ? -0.3 : -CLIMB_SPEED;
+        else this.vel.y = this.onGround ? 0 : Math.max(this.vel.y, -1.4);
+        this._ladderHolds = true;
+      }
+
+      if (this._ladderHolds) {
+        // высота на лестнице уже задана — свободное падение не применяем
+      } else if (this.inWater) {
         // Плавучесть: вода гасит падение и медленно тянет вверх —
         // без этого вода ощущалась как лестница вверх.
         this.vel.y -= GRAVITY * 0.35 * dt;
@@ -389,6 +504,11 @@ export class Player {
     }
 
     this.move(this.vel.x * dt, this.vel.y * dt, this.vel.z * dt);
+    // Пере-проверка лестницы ПОСЛЕ движения: если игрок всё ещё у листа —
+    // обнуляем гравитационную скорость (он «висит» на лестнице, а не падает).
+    if (!this.flying && this.vel.y < 0 && this.climbCheck(this.pos.x, this.pos.y, this.pos.z, this.bodyHeight)) {
+      this.vel.y = Math.max(this.vel.y, -1.4);
+    }
 
     // Погружение: центр тела в воде (воду не считаем твёрдой — она не в collides)
     this.inWater = this.isInWater();
