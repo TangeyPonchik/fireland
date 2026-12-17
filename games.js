@@ -51,6 +51,16 @@ const UTILITIES = [
     description: 'Генератор паролей, логинов, ников и email-адресов. Настрой длину пароля, включи заглавные/строчные/цифры/символы, исключи похожие символы (0/O, l/1). Стили логинов (слово+цифры, слово_слово, случайный), ников (геймерский xX_Nick_Xx, leet, эстетичный), email (имя.фамилия, имя+цифры, ник+цифры). Оценка надёжности пароля по энтропии. Всё генерируется локально в браузере — ничего не отправляется на сервер.',
     bg: 'linear-gradient(135deg, #667eea, #764ba2)',
     file: 'УТИЛИТЫ/Генератор данных.html'
+  },
+  {
+    id: 'reversecalc',
+    name: 'Обратный калькулятор',
+    icon: '🔢',
+    genre: 'Утилита · Математика',
+    difficulty: 2,
+    description: 'Введи целое число — калькулятор найдёт, какими путями его можно получить: арифметика, дроби, степени, факториалы, комбинаторика, корни и составные выражения. Варианты отсортированы по красоте; нажми на карточку, чтобы скопировать выражение. Работает полностью локально.',
+    bg: 'linear-gradient(135deg, #6ea8fe, #8b5cf6, #22d3ee)',
+    file: 'УТИЛИТЫ/Обратный калькулятор.html'
   }
 ];
 
@@ -77,7 +87,8 @@ musibox:'УТИЛИТЫ/Musibox Pro/main.html',
 fireshop:'УТИЛИТЫ/FireShop.html',
 cpstest:'УТИЛИТЫ/тест cps.html',
 hypercalc: 'УТИЛИТЫ/HYPERCALC.html',
-datagenerator: 'УТИЛИТЫ/Генератор данных.html'
+datagenerator: 'УТИЛИТЫ/Генератор данных.html',
+reversecalc: 'УТИЛИТЫ/Обратный калькулятор.html'
 };
 
 // ============================================
@@ -470,8 +481,10 @@ function openGame(gameId) {
 
   if (typeof window.saveState === 'function') window.saveState();
   updateLastGameBar();
-  checkGameAchievements(gameId);
   const achBefore = new Set(s.achievements || []);
+  // Сначала фиксируем снимок достижений, потом начисляем достижения за запуск:
+  // иначе они попадают в achBefore и не показываются в итогах сессии.
+  checkGameAchievements(gameId);
   if (typeof window.hideMascot === 'function') window.hideMascot();
   document.body.classList.add('game-active');
   showGameSkeleton();
@@ -518,8 +531,9 @@ function closeGame() {
       const missedTime = Math.max(0, sessionTime - trackedSessionTime);
       if (missedTime > 0 && missedTime < 3600) {
         s.totalTime += missedTime;
-        if (s.lastGameId && s.playTime && s.playTime[s.lastGameId]) {
-          s.playTime[s.lastGameId] += missedTime;
+        if (s.lastGameId) {
+          if (!s.playTime) s.playTime = {};
+          s.playTime[s.lastGameId] = (s.playTime[s.lastGameId] || 0) + missedTime;
         }
       }
     }
@@ -700,8 +714,6 @@ function checkGameAchievements(gameId) {
   if (isUtil) {
     unlock('first_util');
     if (!s.todayStats.utilPlayed.includes(gameId)) s.todayStats.utilPlayed.push(gameId);
-    const utilsPlayed = s.playedGames.filter(g => UTILITIES.some(u => u.id === g));
-    if (utilsPlayed.length >= UTILITIES.length) unlock('all_utils');
   }
   if (s.favorites && s.favorites.includes(gameId)) {
     if (!s.todayStats.favPlayed.includes(gameId)) s.todayStats.favPlayed.push(gameId);
@@ -727,6 +739,12 @@ function checkGameAchievements(gameId) {
     if (s.playedGames.includes('proryv1') && s.playedGames.includes('proryv2') && s.playedGames.includes('proryv3')) {
       unlock('proryv_trilogy');
     }
+  }
+  // «Мастер утилит» проверяем ПОСЛЕ добавления текущей утилиты в playedGames:
+  // раньше последняя утилита не засчитывалась до повторного запуска.
+  if (isUtil) {
+    const utilsPlayed = s.playedGames.filter(g => UTILITIES.some(u => u.id === g));
+    if (utilsPlayed.length >= UTILITIES.length) unlock('all_utils');
   }
   s.gamesOpened = (s.gamesOpened || 0) + 1;
   if (s.gamesOpened >= 5) unlock('repeat_5');

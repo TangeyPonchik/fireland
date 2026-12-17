@@ -1,0 +1,768 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Обратный калькулятор</title>
+<style>
+  :root {
+    --bg: #0e1116; --surface: #171b22; --border: #262b34;
+    --text: #e6e8ec; --muted: #8a93a3;
+    --accent: #6ea8fe; --accent-2: #8b5cf6; --gold: #e0b050;
+    --green: #4ade80; --red: #f87171;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh;
+    background: var(--bg); color: var(--text);
+    font: 16px/1.5 system-ui, -apple-system, sans-serif;
+    padding: 24px 16px 60px;
+    display: flex; flex-direction: column; align-items: center;
+  }
+  main { width: min(760px, 100%); display: flex; flex-direction: column; gap: 16px; }
+  h1 { font-size: 24px; font-weight: 600; margin: 0; }
+  .sub { color: var(--muted); margin: 0 0 8px; }
+
+  form { display: flex; gap: 8px; }
+  input[type="text"] {
+    flex: 1; padding: 14px 18px;
+    background: var(--surface); color: var(--text);
+    border: 1px solid var(--border); border-radius: 12px;
+    font: 20px ui-monospace, "SF Mono", "Cascadia Code", monospace;
+    outline: none; transition: border-color 150ms, box-shadow 150ms;
+    min-width: 0;
+  }
+  input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(110,168,254,.15); }
+  input.invalid { border-color: var(--red); }
+  button.primary {
+    padding: 0 24px; font-size: 16px; font-weight: 600;
+    background: var(--accent); color: #0e1116;
+    border: none; border-radius: 12px; cursor: pointer;
+    white-space: nowrap;
+  }
+  button.primary:hover { filter: brightness(1.08); }
+  button.primary:active { transform: translateY(1px); }
+
+  .examples { display: flex; gap: 6px; flex-wrap: wrap; }
+  .example {
+    padding: 4px 10px; font-size: 13px;
+    background: transparent; color: var(--muted);
+    border: 1px dashed var(--border); border-radius: 999px;
+    cursor: pointer;
+  }
+  .example:hover { color: var(--accent); border-color: var(--accent); }
+
+  .chips {
+    display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px;
+    scrollbar-width: thin;
+  }
+  .chips::-webkit-scrollbar { height: 4px; }
+  .chips::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+  .chip {
+    padding: 7px 12px; white-space: nowrap; font-size: 13px;
+    background: var(--surface); color: var(--muted);
+    border: 1px solid var(--border); border-radius: 999px;
+    cursor: pointer; transition: 150ms;
+  }
+  .chip:hover { color: var(--text); }
+  .chip[aria-pressed="true"] {
+    background: var(--accent); color: #0e1116; border-color: var(--accent);
+  }
+
+  #meta { color: var(--muted); font-size: 13px; min-height: 18px; }
+
+  #results { display: grid; gap: 8px; }
+  @media (min-width: 700px) { #results { grid-template-columns: 1fr 1fr; } }
+
+  .card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 12px; padding: 12px 14px;
+    display: flex; align-items: center; gap: 10px;
+    text-align: left; cursor: pointer; color: var(--text);
+    font: 16px ui-monospace, "SF Mono", monospace;
+    animation: fadeUp 280ms ease-out both;
+    animation-delay: calc(var(--i, 0) * 25ms);
+    transition: transform 150ms, border-color 150ms;
+    border-left: 3px solid var(--border);
+    min-width: 0;
+  }
+  .card:hover { transform: translateY(-1px); border-color: var(--accent); }
+  .card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .card[data-cat="basic"]          { border-left-color: var(--accent); }
+  .card[data-cat="power"]          { border-left-color: var(--accent-2); }
+  .card[data-cat="combinatorics"]  { border-left-color: var(--gold); }
+  .card[data-cat="fraction"]       { border-left-color: var(--green); }
+  .card[data-cat="factorial"]      { border-left-color: var(--red); }
+  .card[data-cat="sqrt"]           { border-left-color: #22d3ee; }
+  .card[data-cat="expression"]     { border-left-color: #f472b6; }
+
+  .card .expr { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .card .badge {
+    font: 10px/1 system-ui; text-transform: uppercase; letter-spacing: .04em;
+    color: var(--muted); padding: 3px 6px; border-radius: 4px;
+    background: rgba(255,255,255,.03); flex-shrink: 0;
+  }
+  .card .copy-ico { color: var(--muted); font-size: 14px; flex-shrink: 0; }
+  .card:hover .copy-ico { color: var(--accent); }
+
+  .empty {
+    color: var(--muted); text-align: center; padding: 32px 0;
+    display: flex; flex-direction: column; gap: 12px; align-items: center;
+  }
+
+  @keyframes fadeUp {
+    from { opacity: 0; transform: translateY(6px); }
+    to   { opacity: 1; transform: none; }
+  }
+
+  #toast {
+    position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%) translateY(20px);
+    background: var(--surface); border: 1px solid var(--border);
+    padding: 10px 18px; border-radius: 999px;
+    font-size: 14px;
+    opacity: 0; pointer-events: none; transition: 200ms; z-index: 10;
+  }
+  #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  @media (prefers-reduced-motion: reduce) {
+    * { animation: none !important; transition: none !important; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>Обратный калькулятор</h1>
+  <p class="sub">Введите число — увидите, какими путями его можно получить.</p>
+
+  <form id="form" autocomplete="off">
+    <input id="input" type="text" inputmode="numeric"
+           placeholder="Например, 42" aria-label="Целое число" />
+    <button class="primary" type="submit">Найти</button>
+  </form>
+
+  <div class="examples" id="examples">
+    <button class="example" data-n="42">42</button>
+    <button class="example" data-n="100">100</button>
+    <button class="example" data-n="1729">1729</button>
+    <button class="example" data-n="2024">2024</button>
+    <button class="example" data-n="7">7</button>
+    <button class="example" data-n="1234">1234</button>
+  </div>
+
+  <div class="chips" id="chips" role="toolbar" aria-label="Категории">
+    <button class="chip" data-cat="all" aria-pressed="true">Все</button>
+    <button class="chip" data-cat="basic" aria-pressed="false">Арифметика</button>
+    <button class="chip" data-cat="fraction" aria-pressed="false">Дроби</button>
+    <button class="chip" data-cat="power" aria-pressed="false">Степени</button>
+    <button class="chip" data-cat="factorial" aria-pressed="false">Факториалы</button>
+    <button class="chip" data-cat="combinatorics" aria-pressed="false">Комбинаторика</button>
+    <button class="chip" data-cat="sqrt" aria-pressed="false">Корни</button>
+    <button class="chip" data-cat="expression" aria-pressed="false">Составные</button>
+  </div>
+
+  <div id="meta" aria-live="polite"></div>
+  <div id="results"></div>
+</main>
+<div id="toast" role="status"></div>
+
+<script>
+(() => {
+  'use strict';
+
+  // ==========================================================
+  // 1. УТИЛИТЫ
+  // ==========================================================
+  const SUP = '⁰¹²³⁴⁵⁶⁷⁸⁹';
+  const superscript = k => String(k).split('').map(d => SUP[+d]).join('');
+
+  const FACT_CACHE = [1];
+  function fact(n) {
+    if (n < 0) return NaN;
+    while (FACT_CACHE.length <= n) {
+      FACT_CACHE.push(FACT_CACHE[FACT_CACHE.length - 1] * FACT_CACHE.length);
+    }
+    return FACT_CACHE[n];
+  }
+
+  function comb(n, k) {
+    if (k < 0 || k > n) return 0;
+    k = Math.min(k, n - k);
+    let r = 1;
+    for (let i = 1; i <= k; i++) r = r * (n - k + i) / i;
+    return Math.round(r);
+  }
+
+  const isSquare = n => n >= 0 && (() => { const s = Math.round(Math.sqrt(n)); return s * s === n; })();
+
+  const BEAUTIFUL = new Set([
+    1,2,3,4,5,6,7,8,9,10,11,12,16,20,24,25,27,30,32,36,40,42,49,50,60,64,72,81,100,121,144
+  ]);
+  const isBeautiful = n => BEAUTIFUL.has(n) || isSquare(n) || n === 0;
+
+  // Безопасная проверка корректности выражений (без eval).
+  // Парсит числовое выражение с операциями + − × ÷ ( ) ! √ и unicode-степенями.
+  function evalSafe(text, targetN) {
+    try {
+      const v = parseExpr(text.replace(/\s+/g, ''));
+      return v !== null && Math.abs(v - targetN) < 1e-9;
+    } catch { return false; }
+  }
+
+  function parseExpr(s) {
+    let i = 0;
+    const peek = () => s[i];
+    const eat = ch => { if (s[i] === ch) { i++; return true; } return false; };
+
+    function parseNumber() {
+      // Степень через unicode: 2⁵
+      let start = i;
+      while (i < s.length && /[0-9]/.test(s[i])) i++;
+      let num = i > start ? parseInt(s.slice(start, i), 10) : NaN;
+      // unicode-степень
+      if (i < s.length && SUP.includes(s[i])) {
+        let exp = '';
+        while (i < s.length && SUP.includes(s[i])) exp += s[i++];
+        const e = [...exp].map(ch => SUP.indexOf(ch)).join('');
+        num = Math.pow(num, +e);
+      }
+      if (Number.isNaN(num)) throw new Error('num');
+      // Факториал
+      while (s[i] === '!') { i++; num = fact(num); }
+      return num;
+    }
+
+    function parseUnary() {
+      // Унарный минус: им пользуются выражения для отрицательных чисел
+      // (например, «−7» или «−6 − 1»), раньше они не проходили проверку.
+      if (eat('−') || eat('-')) return -parseUnary();
+      if (eat('+')) return parseUnary();
+      if (eat('√')) return Math.sqrt(parseUnary());
+      // Комбинаторика: C(n, k) = n! / (k! · (n − k)!)
+      if (s[i] === 'C' && s[i + 1] === '(') {
+        i += 2;
+        const top = parseAddSub();
+        if (!eat(',')) throw new Error(',');
+        const choose = parseAddSub();
+        if (!eat(')')) throw new Error(')');
+        return comb(top, choose);
+      }
+      if (eat('(')) { const v = parseAddSub(); if (!eat(')')) throw new Error(')'); return v; }
+      return parseNumber();
+    }
+
+    function parseMulDiv() {
+      let v = parseUnary();
+      while (i < s.length) {
+        if (eat('×') || eat('*') || eat('·')) v *= parseUnary();
+        else if (eat('÷') || eat('/')) v /= parseUnary();
+        else break;
+      }
+      return v;
+    }
+
+    function parseAddSub() {
+      let v = parseMulDiv();
+      while (i < s.length) {
+        if (eat('+')) v += parseMulDiv();
+        else if (eat('−') || eat('-')) v -= parseMulDiv();
+        else break;
+      }
+      return v;
+    }
+
+    const result = parseAddSub();
+    if (i !== s.length) throw new Error('trailing');
+    return result;
+  }
+
+  // ==========================================================
+  // 2. ГЕНЕРАТОРЫ
+  // Каждый: (n, ctx) => Expr[]
+  // ctx: { deadline } — время (performance.now), после которого надо остановиться
+  // ==========================================================
+
+  function basicGen(n, ctx) {
+    const out = [];
+    if (n === 0) {
+      return [
+        { text: `0 × 42`, category: 'basic', score: 20 },
+        { text: `0/1`, category: 'basic', score: 15 },
+      ];
+    }
+    if (n === 1) {
+      return [
+        { text: `1¹`, category: 'basic', score: 40 },
+        { text: `1!`, category: 'factorial', score: 30 },
+        { text: `1/1`, category: 'fraction', score: 15 },
+      ];
+    }
+    if (n < 0) {
+      const a = -n;
+      out.push({ text: `−(${a})`, category: 'basic', score: 15 });
+      for (let b = 1; b <= Math.min(9, a); b++) {
+        out.push({ text: `${-a + b} − ${b}`, category: 'basic', score: 20 });
+      }
+      return out;
+    }
+
+    // a × b
+    for (let a = 2; a * a <= n; a++) {
+      if (ctx && performance.now() > ctx.deadline) break;
+      if (n % a === 0) {
+        out.push({ text: `${a} × ${n / a}`, category: 'basic', score: 45 });
+      }
+    }
+
+    // a + b через «красивые»
+    let sumCount = 0;
+    for (let a = 1; a <= n / 2; a++) {
+      if (ctx && performance.now() > ctx.deadline) break;
+      const b = n - a;
+      if (isBeautiful(a) && isBeautiful(b)) {
+        out.push({ text: `${a} + ${b}`, category: 'basic', score: 35 });
+        if (++sumCount >= 8) break;
+      }
+    }
+
+    // a − b для небольших b
+    for (let b = 1; b <= Math.min(9, n); b++) {
+      out.push({ text: `${n + b} − ${b}`, category: 'basic', score: 20 });
+    }
+    return out;
+  }
+
+  function fractionsGen(n, ctx) {
+    if (n <= 0) return [];
+    const out = [];
+
+    // n = (n·k)/k
+    for (const k of [2, 3, 4, 5, 7, 8, 10]) {
+      out.push({ text: `${n * k}/${k}`, category: 'fraction', score: 20 });
+    }
+
+    // p/q + r/s = n
+    const isPretty = (x, d) => x <= 20 && d <= 12;
+    for (let q = 2; q <= 9 && out.length < 40; q++) {
+      for (let s = 2; s <= 9 && out.length < 40; s++) {
+        if (ctx && performance.now() > ctx.deadline) return out;
+        const rhs = n * q * s;
+        for (let p = 1; p <= q * 4; p++) {
+          const rem = rhs - p * s;
+          if (rem <= 0 || rem % q !== 0) continue;
+          const r = rem / q;
+          if (r > s * 4) continue;
+          if (p % q === 0 && r % s === 0) continue; // целые
+          if (!isPretty(p, q) || !isPretty(r, s)) continue;
+          const score = 55;
+          out.push({ text: `${p}/${q} + ${r}/${s}`, category: 'fraction', score });
+          if (out.length >= 40) return out;
+        }
+      }
+    }
+    return out;
+  }
+
+  function powersGen(n, ctx) {
+    if (n <= 0) return [];
+    const out = [];
+
+    // n = a^k
+    for (let k = 2; k <= 8; k++) {
+      const a = Math.round(Math.pow(n, 1 / k));
+      if (a >= 2 && Math.pow(a, k) === n) {
+        out.push({ text: `${a}${superscript(k)}`, category: 'power', score: 72 });
+      }
+    }
+
+    // n = a^k ± b
+    for (let k = 2; k <= 4; k++) {
+      for (let a = 2; a <= 15; a++) {
+        if (ctx && performance.now() > ctx.deadline) return out;
+        const p = Math.pow(a, k);
+        const d = n - p;
+        if (d !== 0 && Math.abs(d) <= 20) {
+          const op = d > 0 ? '+' : '−';
+          out.push({
+            text: `${a}${superscript(k)} ${op} ${Math.abs(d)}`,
+            category: 'power', score: 60
+          });
+        }
+      }
+    }
+    return out;
+  }
+
+  function factorialGen(n, ctx) {
+    if (n <= 0) return [];
+    const out = [];
+    const facts = [1, 1, 2, 6, 24, 120, 720, 5040];
+
+    // n = k!
+    for (let k = 2; k < facts.length; k++) {
+      if (facts[k] === n) {
+        out.push({ text: `${k}!`, category: 'factorial', score: 88 });
+      }
+    }
+
+    // n = k! ± m
+    for (let k = 2; k < facts.length; k++) {
+      const f = facts[k];
+      const d = n - f;
+      if (d !== 0 && Math.abs(d) <= 10) {
+        const op = d > 0 ? '+' : '−';
+        out.push({
+          text: `${k}! ${op} ${Math.abs(d)}`,
+          category: 'factorial', score: 65
+        });
+      }
+    }
+
+    // n = a!/b!
+    for (let a = 2; a <= 8; a++) {
+      for (let b = 2; b < a; b++) {
+        if (fact(a) / fact(b) === n) {
+          out.push({ text: `${a}!/${b}!`, category: 'factorial', score: 78 });
+        }
+      }
+    }
+    return out;
+  }
+
+  function combGen(n, ctx) {
+    if (n < 3) return [];
+    const out = [];
+    for (let k = 2; k <= 6; k++) {
+      for (let top = k; top <= Math.max(n, 50); top++) {
+        if (ctx && performance.now() > ctx.deadline) return out;
+        const c = comb(top, k);
+        if (c === n) {
+          out.push({ text: `C(${top}, ${k})`, category: 'combinatorics', score: 82 });
+        }
+        if (c > n * 2) break;
+      }
+    }
+    return out;
+  }
+
+  function rootsGen(n) {
+    if (n <= 0) return [];
+    const sq = n * n;
+    if (sq <= 1e7) {
+      return [{ text: `√${sq}`, category: 'sqrt', score: 76 }];
+    }
+    return [];
+  }
+
+  function expressionGen(n, ctx) {
+    if (n <= 0) return [];
+    const out = [];
+    const pool = [...BEAUTIFUL].filter(x => x <= 30);
+    outer:
+    for (const a of pool) {
+      for (const b of pool) {
+        if (ctx && performance.now() > ctx.deadline) break outer;
+        const ab = a * b;
+        const d = n - ab;
+        if (d !== 0 && Math.abs(d) <= 15) {
+          const op = d > 0 ? '+' : '−';
+          out.push({
+            text: `${a}×${b} ${op} ${Math.abs(d)}`,
+            category: 'expression', score: 52
+          });
+        }
+        for (const c of pool) {
+          if (a + b * c === n) {
+            out.push({ text: `${a} + ${b}×${c}`, category: 'expression', score: 56 });
+            break;
+          }
+          if ((a + b) * c === n) {
+            out.push({ text: `(${a} + ${b})×${c}`, category: 'expression', score: 62 });
+            break;
+          }
+        }
+        if (out.length > 120) break outer;
+      }
+    }
+    return out;
+  }
+
+  const GENERATORS = [
+    basicGen, fractionsGen, powersGen, factorialGen, combGen, rootsGen, expressionGen
+  ];
+
+  // ==========================================================
+  // 3. РАНЖИРОВАНИЕ
+  // ==========================================================
+  function score(e) {
+    let s = e.score;
+    const len = e.text.length;
+    if (len <= 6) s += 15;
+    else if (len <= 10) s += 8;
+    if (/[²³⁴⁵⁶⁷⁸]/.test(e.text)) s += 4;
+    const big = (e.text.match(/\d+/g) || []).filter(x => +x > 100).length;
+    s -= big * 10;
+    return Math.max(0, Math.min(100, s));
+  }
+
+  function rank(all) {
+    const seen = new Set();
+    const uniq = [];
+    for (const e of all) {
+      const key = e.text.replace(/\s/g, '');
+      if (seen.has(key)) continue;
+      seen.add(key);
+      e.score = score(e);
+      uniq.push(e);
+    }
+    uniq.sort((a, b) => b.score - a.score);
+
+    // Диверсификация: в топ-12 — не больше 3 из одной категории
+    const result = [];
+    const perCat = new Map();
+    for (const e of uniq) {
+      if (result.length >= 30) break;
+      const c = perCat.get(e.category) || 0;
+      const inTop = result.length < 12;
+      if (inTop && c >= 3) continue;
+      result.push(e);
+      perCat.set(e.category, c + 1);
+    }
+    return result;
+  }
+
+  // ==========================================================
+  // 4. ПОИСК
+  // ==========================================================
+  const cache = new Map();
+  const BUDGET_MS = 80;
+
+  function findExpressions(n) {
+    if (cache.has(n)) return cache.get(n);
+    const ctx = { deadline: performance.now() + BUDGET_MS };
+    let all = [];
+    for (const gen of GENERATORS) {
+      try {
+        const part = gen(n, ctx) || [];
+        all = all.concat(part);
+      } catch (err) {
+        // Не позволяем одному генератору уронить поиск
+        console.warn('Generator failed:', gen.name, err);
+      }
+    }
+    const ranked = rank(all);
+    cache.set(n, ranked);
+    return ranked;
+  }
+
+  // ==========================================================
+  // 5. UI
+  // ==========================================================
+  const form     = document.getElementById('form');
+  const input    = document.getElementById('input');
+  const resultsEl= document.getElementById('results');
+  const chipsEl  = document.getElementById('chips');
+  const metaEl   = document.getElementById('meta');
+  const examplesEl = document.getElementById('examples');
+  const toastEl  = document.getElementById('toast');
+
+  let current = [];
+  let currentN = null;
+  let currentCat = 'all';
+  let toastTimer = null;
+
+  function toast(msg) {
+    toastEl.textContent = msg;
+    toastEl.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toastEl.classList.remove('show'), 1400);
+  }
+
+  function setActiveChip(cat) {
+    currentCat = cat;
+    for (const c of chipsEl.children) {
+      c.setAttribute('aria-pressed', c.dataset.cat === cat ? 'true' : 'false');
+    }
+    if (location.hash !== '#' + cat && cat !== 'all') {
+      history.replaceState(null, '', '#' + cat);
+    } else if (cat === 'all') {
+      history.replaceState(null, '', location.pathname + location.search);
+    }
+  }
+
+  function render() {
+    const list = currentCat === 'all'
+      ? current
+      : current.filter(r => r.category === currentCat);
+
+    // Мета-строка
+    if (current.length) {
+      const total = current.length;
+      const shown = list.length;
+      metaEl.textContent = currentCat === 'all'
+        ? `Найдено вариантов: ${total}`
+        : `Показано ${shown} из ${total} · ${labelFor(currentCat)}`;
+    } else {
+      metaEl.textContent = '';
+    }
+
+    if (!list.length) {
+      resultsEl.innerHTML = '';
+      if (currentN !== null) {
+        const empty = document.createElement('div');
+        empty.className = 'empty';
+        empty.innerHTML = `<div>😶 Не нашли красивых путей.</div>
+          <div style="font-size:13px">Попробуйте другое число.</div>`;
+        resultsEl.appendChild(empty);
+      }
+      return;
+    }
+
+    const nStr = String(currentN);
+    resultsEl.innerHTML = list.map((e, i) =>
+      `<button class="card" data-cat="${e.category}" data-expr="${escapeAttr(e.text)}" style="--i:${i}" type="button">
+        <span class="expr">${nStr} = ${e.text}</span>
+        <span class="badge">${labelFor(e.category)}</span>
+        <span class="copy-ico" aria-hidden="true">⧉</span>
+      </button>`
+    ).join('');
+  }
+
+  function escapeAttr(s) {
+    return s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+  }
+
+  const CAT_LABELS = {
+    all: 'все', basic: 'арифметика', fraction: 'дробь',
+    power: 'степень', factorial: 'факториал',
+    combinatorics: 'комбинаторика', sqrt: 'корень',
+    expression: 'выражение'
+  };
+  const labelFor = c => CAT_LABELS[c] || c;
+
+  // ==========================================================
+  // 6. ВАЛИДАЦИЯ И ЗАПУСК
+  // ==========================================================
+  function parseInput(raw) {
+    const t = raw.trim();
+    if (!t) return { error: 'Введите число' };
+    if (!/^-?\d+$/.test(t)) return { error: 'Только целые числа' };
+    const n = Number(t);
+    if (!Number.isSafeInteger(n)) return { error: 'Слишком большое число' };
+    if (Math.abs(n) > 1e7) return { error: 'Максимум — 10 000 000' };
+    return { n };
+  }
+
+  let searchId = 0;
+  function search(raw) {
+    const id = ++searchId;
+    const r = parseInput(raw);
+    input.classList.remove('invalid');
+    if (r.error) {
+      input.classList.add('invalid');
+      toast(r.error);
+      return;
+    }
+    currentN = r.n;
+    current = findExpressions(r.n);
+    if (id !== searchId) return; // устаревший запрос
+    render();
+  }
+
+  // ==========================================================
+  // 7. СОБЫТИЯ
+  // ==========================================================
+  form.addEventListener('submit', e => {
+    e.preventDefault();
+    search(input.value);
+  });
+
+  input.addEventListener('input', () => {
+    input.classList.remove('invalid');
+  });
+
+  chipsEl.addEventListener('click', e => {
+    const chip = e.target.closest('.chip');
+    if (!chip) return;
+    setActiveChip(chip.dataset.cat);
+    render();
+  });
+
+  examplesEl.addEventListener('click', e => {
+    const b = e.target.closest('.example');
+    if (!b) return;
+    input.value = b.dataset.n;
+    search(b.dataset.n);
+  });
+
+  resultsEl.addEventListener('click', async e => {
+    const card = e.target.closest('.card');
+    if (!card) return;
+    const expr = card.dataset.expr;
+    const text = `${currentN} = ${expr}`;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        toast('Скопировано');
+      } else {
+        // fallback
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+        toast('Скопировано');
+      }
+    } catch {
+      toast('Не удалось скопировать');
+    }
+  });
+
+  window.addEventListener('hashchange', () => {
+    const cat = location.hash.slice(1) || 'all';
+    if (CAT_LABELS[cat]) {
+      setActiveChip(cat);
+      render();
+    }
+  });
+
+  // ==========================================================
+  // 8. СТАРТ
+  // ==========================================================
+  (function init() {
+    const initCat = location.hash.slice(1);
+    if (CAT_LABELS[initCat]) setActiveChip(initCat);
+    input.focus();
+    search('42');
+  })();
+
+  // ==========================================================
+  // 9. DEV-САМОПРОВЕРКА (при location.hash === '#dev')
+  // ==========================================================
+  if (location.hash === '#dev') {
+    setTimeout(() => {
+      const cases = [42, 100, 1729, 7, 2024, 1234, 1, 0, 10, 720, -1, -7, -42];
+      let failures = 0;
+      for (const n of cases) {
+        const res = findExpressions(n);
+        if (!res.length) {
+          console.error(`[dev] Нет результатов для ${n}`);
+          failures++;
+          continue;
+        }
+        for (const r of res) {
+          if (!evalSafe(r.text, n)) {
+            console.error(`[dev] Неверное выражение для ${n}: ${r.text}`);
+            failures++;
+          }
+        }
+      }
+      console.log(failures === 0
+        ? '[dev] ✅ Все проверки пройдены'
+        : `[dev] ❌ Ошибок: ${failures}`);
+    }, 100);
+  }
+})();
+</script>
+</body>
+</html>

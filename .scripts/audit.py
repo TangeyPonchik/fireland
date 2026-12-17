@@ -8,7 +8,7 @@ FireLand · быстрый аудит проекта.
   4. Нет дубликатов id в index.html.
 
 Запуск (из корня FireLand):
-    python tools/audit.py
+    python .scripts/audit.py
 
 Код возврата: 0 — проблем нет, 1 — найдены проблемы.
 """
@@ -19,6 +19,12 @@ import re
 import sys
 from collections import Counter
 from pathlib import Path
+
+# На Windows консоль по умолчанию может быть в cp1251, и символы вроде ✅
+# роняли скрипт с UnicodeEncodeError даже при успешном аудите.
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
 
 ROOT = Path(__file__).resolve().parent.parent
 SKIP_JS = {"supabase.js"}  # сторонняя библиотека

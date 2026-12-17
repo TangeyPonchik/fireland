@@ -3,26 +3,34 @@
 // Кэширует лаунчер и его скрипты (маскот fireek.mp4 — вне precache)
 // ============================================
 
-const CACHE_NAME = 'fireland-v27.14.4';
-const CACHE_VERSION = '27.14.4';
+const CACHE_NAME = 'fireland-v27.15.0';
+const CACHE_VERSION = '27.15.0';
 
 // Что кэшируем при установке
 const PRECACHE_URLS = [
   './',
   './index.html',
-  './supabase.js?v=99',
-  './style.css?v=99',
-  './storage.js?v=99',
-  './games.js?v=99',
-  './profile.js?v=99',
-  './sound.js?v=99',
-  './streak.js?v=99',
-  './device.js?v=99',
-  './leaderboard.js?v=99',
-  './script.js?v=99',
-  './messenger.js?v=99',
+  './supabase.js?v=100',
+  './style.css?v=100',
+  './storage.js?v=100',
+  './games.js?v=100',
+  './profile.js?v=100',
+  './sound.js?v=100',
+  './streak.js?v=100',
+  './device.js?v=100',
+  './leaderboard.js?v=100',
+  './script.js?v=100',
+  './messenger.js?v=100',
   './manifest.json'
 ];
+
+// Ключ кэша без query-строки. Игры и утилиты открываются с ?v=<timestamp>
+// (см. openGame), поэтому при старом кэшировании каждый запуск создавал
+// новую запись в кэше, а офлайн не находил уже сохранённую страницу.
+function cacheKey(request) {
+  const u = new URL(request.url);
+  return u.origin + u.pathname;
+}
 
 // ============================================
 // INSTALL — кэшируем всё
@@ -82,23 +90,36 @@ self.addEventListener('fetch', (event) => {
           // ✅ Проверяем, что 200 и НЕ partial
           if (response.ok && response.status === 200) {
             const clone = response.clone();
-            caches.open(CACHE_NAME).then(cache => cache.put(request, clone));
+            caches.open(CACHE_NAME).then(cache => cache.put(cacheKey(request), clone));
           }
           return response;
         })
-        .catch(() => caches.match(request).then(r => r || caches.match('./index.html')))
+        .catch(async () => {
+          const cached = await caches.match(cacheKey(request));
+          if (cached) return cached;
+          // Запасной index.html — только для самого лаунчера. Иначе офлайн
+          // в iframe игры открывался бы лаунчер вместо сообщения об ошибке.
+          const scopePath = new URL('./', self.location.href).pathname;
+          if (url.pathname === scopePath || url.pathname.endsWith('/index.html')) {
+            return caches.match('./index.html');
+          }
+          return new Response('Офлайн: эта страница ещё не сохранена в кэш.', {
+            status: 503,
+            headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+          });
+        })
     );
     return;
   }
 
   // Cache-first для всего остального
   event.respondWith(
-    caches.match(request).then(cached => {
+    caches.match(request, { ignoreSearch: true }).then(cached => {
       if (cached) {
         fetch(request).then(response => {
           // ✅ Только 200, не 206
           if (response.ok && response.status === 200) {
-            caches.open(CACHE_NAME).then(cache => cache.put(request, response));
+            caches.open(CACHE_NAME).then(cache => cache.put(cacheKey(request), response));
           }
         }).catch(() => {});
         return cached;
@@ -107,7 +128,7 @@ self.addEventListener('fetch', (event) => {
         // ✅ Только 200, не 206
         if (response.ok && response.status === 200) {
           const clone = response.clone();
-          caches.open(CACHE_NAME).then(cache => cache.put(request, clone));
+          caches.open(CACHE_NAME).then(cache => cache.put(cacheKey(request), clone));
         }
         return response;
       });

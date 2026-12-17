@@ -48,13 +48,13 @@ const ACHIEVEMENTS = [
 
 // ========== НАСТОЯЩИЕ ДОСТИЖЕНИЯ ==========
 {id:'five_games',icon:'🎯',name:'Пятёрочка',desc:'Запустить 5 разных игр',xp:75,rarity:'common',progress:s=>Math.min(1,s.playedGames.length/5),progressText:s=>`${s.playedGames.length}/5`},
-{id:'all_games',icon:'🏆',name:'Коллекционер',desc:'Запустить все игры в лаунчере',xp:200,rarity:'epic',progress:s=>Math.min(1,s.playedGames.length/(window.GAMES?.length||15)),progressText:s=>`${s.playedGames.length}/${window.GAMES?.length||15}`},
+{id:'all_games',icon:'🏆',name:'Коллекционер',desc:'Запустить все игры в лаунчере',xp:200,rarity:'epic',progress:s=>Math.min(1,s.playedGames.filter(g=>(window.GAMES||[]).some(x=>x.id===g)).length/(window.GAMES?.length||15)),progressText:s=>`${s.playedGames.filter(g=>(window.GAMES||[]).some(x=>x.id===g)).length}/${window.GAMES?.length||15}`},
 {id:'dom_escape',icon:'🏚️',name:'Выбрался из ДОМА',desc:'Пройти квест ДОМ',xp:150,rarity:'epic',gameId:'dom'},
 {id:'dom2_burner',icon:'🩸',name:'Сжигатель якорей',desc:'Сжечь 3 якоря в ДОМ 2',xp:300,rarity:'legendary',gameId:'dom2'},
 {id:'proryv_quadrology',icon:'👑',name:'Хранитель квадрологии',desc:'Сыграть во все 4 части Прорыва',xp:750,rarity:'legendary'},
 {id:'all_utils',icon:'⚙️',name:'Мастер утилит',desc:'Запустить все утилиты во вкладке Функции',xp:150,rarity:'rare',
-  progress:s=>Math.min(1,(s.playedGames.filter(g=>['fireshop','cpstest','hypercalc','datagenerator','musibox'].includes(g)).length)/5),
-  progressText:s=>`${s.playedGames.filter(g=>['fireshop','cpstest','hypercalc','datagenerator','musibox'].includes(g)).length}/5`
+  progress:s=>{ const ids=(window.UTILITIES||[]).map(u=>u.id); return Math.min(1,(ids.length?s.playedGames.filter(g=>ids.includes(g)).length/ids.length:1)); },
+  progressText:s=>{ const ids=(window.UTILITIES||[]).map(u=>u.id); return `${s.playedGames.filter(g=>ids.includes(g)).length}/${ids.length}`; }
 },
 {id:'time_10min',icon:'⌚',name:'10 минут',desc:'Провести 10 минут в играх',xp:75,rarity:'common',progress:s=>Math.min(1,s.totalTime/600),progressText:s=>`${Math.floor(s.totalTime/60)}м/10м`},
 {id:'time_30min',icon:'🕐',name:'Полчаса',desc:'Провести 30 минут в играх',xp:150,rarity:'rare',progress:s=>Math.min(1,s.totalTime/1800),progressText:s=>`${Math.floor(s.totalTime/60)}м/30м`},
@@ -850,6 +850,15 @@ function updateQuestProgress() {
     }
   });
   if (changed) {
+    // XP за задания тоже повышает уровень — пересчитываем его сразу,
+    // не дожидаясь следующего тика таймера.
+    const lvlInfo = getLevelFromTotalXp(s.totalXp);
+    if (lvlInfo.level > s.level) {
+      s.level = lvlInfo.level;
+      setTimeout(() => showLevelUpToast(s.level), 500);
+    }
+    if (typeof window.updateLevelDisplay === 'function') window.updateLevelDisplay();
+    checkLevelAchievements();
     if (typeof window.saveState === 'function') window.saveState();
     checkVeteran();
     const questsTab = document.getElementById('tab-quests');
