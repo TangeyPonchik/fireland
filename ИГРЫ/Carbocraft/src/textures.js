@@ -996,15 +996,26 @@ export function buildAtlas() {
   // UV указывают на ВНУТРЕННИЕ 16×16 (минуя поля PAD): выборка на мип-уровнях
   // может подмешивать поля, а они содержат те же крайние пиксели — шва нет.
   const height = canvas.height;
+  // UV одного тайла неизменны: мешер запрашивает их на каждом блоке и каждой
+  // грани. Кэш убирает десятки тысяч одинаковых массивов на чанк.
+  const uvCache = Object.create(null);
   const uvOf = (name) => {
+    const hit = uvCache[name];
+    if (hit) return hit;
     const c = coords[name];
-    if (!c) return [0, 0, 1 / ATLAS_COLS, TILE / height];
+    if (!c) {
+      const fallback = [0, 0, 1 / ATLAS_COLS, TILE / height];
+      uvCache[name] = fallback;
+      return fallback;
+    }
     const u0 = (c.gx * CELL + PAD) / ATLAS_SIZE;
     const u1 = (c.gx * CELL + PAD + TILE) / ATLAS_SIZE;
     // при flipY=true текстура переворачивается: верхний ряд холста = v≈1
     const vTop = 1 - (c.gy * CELL + PAD) / height;
     const vBottom = 1 - (c.gy * CELL + PAD + TILE) / height;
-    return [u0, vBottom, u1, vTop];
+    const uv = [u0, vBottom, u1, vTop];
+    uvCache[name] = uv;
+    return uv;
   };
 
   return { canvas, uvOf, coords, tile: TILE, cell: CELL, pad: PAD, height };

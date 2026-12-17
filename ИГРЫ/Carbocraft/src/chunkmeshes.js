@@ -15,7 +15,13 @@ export function chunkMeshesFor(scene, world, chunk, materials, atlas, biomeTints
   // Раньше fillLight вызывался после buildChunkGeometry, и чанк собирался
   // со СТАРЫМИ уровнями света — снёс факел, а «пятно» света оставалось
   // на месте до следующей пересборки.
-  fillLight(world, chunk);
+  // Пересвет нужен при первой сборке и после изменения блоков (World.setBlock
+  // поднимает lightDirty). Пересборка только из-за поворота/границы соседей
+  // больше не запускает BFS заново.
+  if (!chunk.light || chunk.lightDirty) {
+    fillLight(world, chunk);
+    chunk.lightDirty = false;
+  }
 
   const built = buildChunkGeometry(world, chunk, atlas, biomeTints);
   const { opaque, transparent, plants, glass, water } = built;

@@ -6,8 +6,12 @@ export const HEIGHT = 96;
 export const WATER_LEVEL = 34;
 
 export class World {
-  constructor(seed = 20260101) {
+  constructor(seed = 20260101, storageId = seed) {
     this.seed = seed | 0;
+    // Идентификатор записи в реестре миров. У старых миров и тестов это seed;
+    // новые миры получают собственный id, чтобы два мира с разными seed и
+    // одинаковой историей правок не перезаписывали друг друга.
+    this.storageId = String(storageId);
     this.noise = new Noise(this.seed);
     this.chunks = new Map();
     this.edits = new Map();
@@ -16,6 +20,9 @@ export class World {
   }
 
   static key(cx, cz) { return `${cx},${cz}`; }
+  // Быстрый числовой ключ для Map чанков. Строковый ключ остаётся только
+  // для сохранений правок (формат localStorage не меняется).
+  static chunkKey(cx, cz) { return Math.imul(cx & 0xffff, 65536) + (cz & 0xffff); }
   static bkey(x, y, z) { return `${x},${y},${z}`; }
 
   // ---- Сохранение правок ----
@@ -27,7 +34,7 @@ export class World {
       out[k] = o;
     }
     try {
-      localStorage.setItem(`carbocraft2:edits:${this.seed}`, JSON.stringify(out));
+      localStorage.setItem(`carbocraft2:edits:${this.storageId}`, JSON.stringify(out));
       return true;
     } catch (e) {
       // Переполнение квоты localStorage при огромном количестве правок —
@@ -40,7 +47,7 @@ export class World {
   loadEdits() {
     this.edits.clear();
     try {
-      const raw = localStorage.getItem(`carbocraft2:edits:${this.seed}`);
+      const raw = localStorage.getItem(`carbocraft2:edits:${this.storageId}`);
       if (!raw) return 0;
       const out = JSON.parse(raw);
       if (!out || typeof out !== 'object') return 0;
@@ -97,11 +104,11 @@ export class World {
   // ---- Блоки ----
   blockAt(x, y, z) {
     if (y < 0 || y >= HEIGHT) return B.AIR;
-    const cx = Math.floor(x / CHUNK), cz = Math.floor(z / CHUNK);
-    const c = this.chunks.get(World.key(cx, cz));
+    const cx = x >> 4, cz = z >> 4;
+    const c = this.chunks.get(World.chunkKey(cx, cz));
     if (!c) return B.AIR;
     if (y < c.minY || y > c.maxY) return B.AIR; // быстрый выход: в этом слое чанк пуст
-    return c.getLocal(x - cx * CHUNK, y, z - cz * CHUNK);
+    return c.blocks[(y << 8) | ((z & 15) << 4) | (x & 15)];
   }
 
   // Свет источника в точке (0..15). Нужен мешеру, чтобы не рвать освещение
@@ -109,22 +116,25 @@ export class World {
   // стоять в соседнем.
   lightAt(x, y, z) {
     if (y < 0 || y >= HEIGHT) return 0;
-    const cx = Math.floor(x / CHUNK), cz = Math.floor(z / CHUNK);
-    const c = this.chunks.get(World.key(cx, cz));
+    const cx = x >> 4, cz = z >> 4;
+    const c = this.chunks.get(World.chunkKey(cx, cz));
     if (!c || !c.light) return 0;
-    const lx = x - cx * CHUNK, lz = z - cz * CHUNK;
-    if (lx < 0 || lx >= CHUNK || lz < 0 || lz >= CHUNK) return 0;
-    return c.light[c.index(lx, y, lz)];
+    return c.light[(y << 8) | ((z & 15) << 4) | (x & 15)];
   }
 
   setBlock(x, y, z, id) {
     if (y < 0 || y >= HEIGHT) return false;
-    const cx = Math.floor(x / CHUNK), cz = Math.floor(z / CHUNK);
+    const cx = x >> 4, cz = z >> 4;
     const ckey = World.key(cx, cz);
-    const c = this.chunks.get(ckey);
+    const c = this.chunks.get(World.chunkKey(cx, cz));
     if (!c) return false;
-    const lx = x - cx * CHUNK, lz = z - cz * CHUNK;
-    if (!c.setLocal(lx, y, lz, id)) return false;
+    const lx = x & 15, lz = z & 15;
+    const idx = (y << 8) | (lz << 4) | lx;
+    c.blocks[idx] = id;
+    if (id !== B.AIR) {
+      if (y < c.minY) c.minY = y;
+      if (y > c.maxY) c.maxY = y;
+    }
 
     let m = this.edits.get(ckey);
     if (!m) { m = new Map(); this.edits.set(ckey, m); }
@@ -132,8 +142,10 @@ export class World {
     if (id !== B.WATER) c.clearWater(lx, y, lz);
     // Метаданные переживают только смену самого блока: новая ступень/дверь
     // не должна наследовать поворот снесённого соседа.
-    c.meta[c.index(lx, y, lz)] = 0;
+    c.meta[idx] = 0;
     c.dirty = true;
+    // Источник света могли поставить или снести — пересвет обязателен.
+    c.lightDirty = true;
     if (lx === 0) this.markDirty(cx - 1, cz);
     if (lx === CHUNK - 1) this.markDirty(cx + 1, cz);
     if (lz === 0) this.markDirty(cx, cz - 1);
@@ -144,22 +156,19 @@ export class World {
   // Метаданные клетки (поворот двери/ступени, «пол/потолок» плиты).
   metaAt(x, y, z) {
     if (y < 0 || y >= HEIGHT) return 0;
-    const cx = Math.floor(x / CHUNK), cz = Math.floor(z / CHUNK);
-    const c = this.chunks.get(World.key(cx, cz));
+    const cx = x >> 4, cz = z >> 4;
+    const c = this.chunks.get(World.chunkKey(cx, cz));
     if (!c || !c.meta) return 0;
-    const lx = x - cx * CHUNK, lz = z - cz * CHUNK;
-    if (lx < 0 || lx >= CHUNK || lz < 0 || lz >= CHUNK) return 0;
-    return c.meta[c.index(lx, y, lz)];
+    return c.meta[(y << 8) | ((z & 15) << 4) | (x & 15)];
   }
 
   setMeta(x, y, z, mv) {
     if (y < 0 || y >= HEIGHT) return false;
-    const cx = Math.floor(x / CHUNK), cz = Math.floor(z / CHUNK);
-    const c = this.chunks.get(World.key(cx, cz));
+    const cx = x >> 4, cz = z >> 4;
+    const c = this.chunks.get(World.chunkKey(cx, cz));
     if (!c) return false;
-    const lx = x - cx * CHUNK, lz = z - cz * CHUNK;
-    if (lx < 0 || lx >= CHUNK || lz < 0 || lz >= CHUNK) return false;
-    c.meta[c.index(lx, y, lz)] = mv & 7;
+    const lx = x & 15, lz = z & 15;
+    c.meta[(y << 8) | (lz << 4) | lx] = mv & 7;
     c.dirty = true;
     if (lx === 0) this.markDirty(cx - 1, cz);
     if (lx === CHUNK - 1) this.markDirty(cx + 1, cz);
@@ -171,12 +180,11 @@ export class World {
   // ---- Состояние воды (уровень 1..8 и флаг источника) ----
   setWater(x, y, z, level, source) {
     if (y < 0 || y >= HEIGHT) return;
-    const cx = Math.floor(x / CHUNK), cz = Math.floor(z / CHUNK);
-    const c = this.chunks.get(World.key(cx, cz));
+    const cx = x >> 4, cz = z >> 4;
+    const c = this.chunks.get(World.chunkKey(cx, cz));
     if (!c) return;
-    const lx = x - cx * CHUNK, lz = z - cz * CHUNK;
     if (!c.levels) return;
-    const i = c.index(lx, y, lz);
+    const i = (y << 8) | ((z & 15) << 4) | (x & 15);
     c.levels[i] = Math.max(1, Math.min(8, level | 0));
     // флаг источника хранится в отдельном бите: 0x80 основного массива
     c.sources[i] = source ? 1 : 0;
@@ -187,22 +195,18 @@ export class World {
   // не растекалась в воздух.
   waterLevelAt(x, y, z) {
     if (y < 0 || y >= HEIGHT) return 0;
-    const cx = Math.floor(x / CHUNK), cz = Math.floor(z / CHUNK);
-    const c = this.chunks.get(World.key(cx, cz));
+    const cx = x >> 4, cz = z >> 4;
+    const c = this.chunks.get(World.chunkKey(cx, cz));
     if (!c || !c.levels) return 0;
-    const lx = x - cx * CHUNK, lz = z - cz * CHUNK;
-    if (lx < 0 || lx >= CHUNK || lz < 0 || lz >= CHUNK) return 0;
-    return c.levels[c.index(lx, y, lz)] || 0;
+    return c.levels[(y << 8) | ((z & 15) << 4) | (x & 15)] || 0;
   }
 
   isWaterSource(x, y, z) {
     if (y < 0 || y >= HEIGHT) return false;
-    const cx = Math.floor(x / CHUNK), cz = Math.floor(z / CHUNK);
-    const c = this.chunks.get(World.key(cx, cz));
+    const cx = x >> 4, cz = z >> 4;
+    const c = this.chunks.get(World.chunkKey(cx, cz));
     if (!c || !c.sources) return false;
-    const lx = x - cx * CHUNK, lz = z - cz * CHUNK;
-    if (lx < 0 || lx >= CHUNK || lz < 0 || lz >= CHUNK) return false;
-    return c.sources[c.index(lx, y, lz)] === 1;
+    return c.sources[(y << 8) | ((z & 15) << 4) | (x & 15)] === 1;
   }
 
   // Полное удаление воды с записью правки (чтобы после перезагрузки блок остался воздухом)
@@ -211,7 +215,7 @@ export class World {
   }
 
   markDirty(cx, cz) {
-    const c = this.chunks.get(World.key(cx, cz));
+    const c = this.chunks.get(World.chunkKey(cx, cz));
     if (c) c.dirty = true;
   }
 
@@ -220,15 +224,22 @@ export class World {
   markDirtyAround(x, y, z) {
     const cx = Math.floor(x / CHUNK), cz = Math.floor(z / CHUNK);
     for (let dz = -1; dz <= 1; dz++) {
-      for (let dx = -1; dx <= 1; dx++) this.markDirty(cx + dx, cz + dz);
+      for (let dx = -1; dx <= 1; dx++) {
+        const c = this.chunks.get(World.chunkKey(cx + dx, cz + dz));
+        if (c) {
+          c.dirty = true;
+          // Свет мог измениться и в соседнем чанке (источник у границы).
+          c.lightDirty = true;
+        }
+      }
     }
   }
 
   // ---- Чанки ----
-  getChunk(cx, cz) { return this.chunks.get(World.key(cx, cz)) || null; }
+  getChunk(cx, cz) { return this.chunks.get(World.chunkKey(cx, cz)) || null; }
 
   ensureChunk(cx, cz) {
-    const key = World.key(cx, cz);
+    const key = World.chunkKey(cx, cz);
     let c = this.chunks.get(key);
     if (c) return c;
     c = new Chunk(cx, cz);
@@ -238,7 +249,7 @@ export class World {
     return c;
   }
 
-  removeChunk(cx, cz) { this.chunks.delete(World.key(cx, cz)); }
+  removeChunk(cx, cz) { this.chunks.delete(World.chunkKey(cx, cz)); }
 
   // Есть ли в чанке правки, которые дорого применять при генерации.
   hasEdits(cx, cz) { return !!this.edits.get(World.key(cx, cz)); }
@@ -552,7 +563,7 @@ export class Chunk {
     this.waterMesh = null;  // вода (свой шейдер с волнами)
   }
 
-  index(x, y, z) { return (y * CHUNK + z) * CHUNK + x; }
+  index(x, y, z) { return (y << 8) | (z << 4) | x; }
   inBounds(x, y, z) { return x >= 0 && x < CHUNK && z >= 0 && z < CHUNK && y >= 0 && y < HEIGHT; }
 
   getLocal(x, y, z) {

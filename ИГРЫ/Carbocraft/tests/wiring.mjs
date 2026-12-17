@@ -25,10 +25,11 @@ const check = (name, cond, extra = '') => {
 // Элементы index.html, которые реально трогает код.
 const IDS = [
   'crosshair', 'stats', 'lock-hint', 'hotbar-wrap', 'item-name', 'hotbar',
-  'mainmenu', 'mm-play', 'mm-settings', 'mm-about', 'mm-version',
+  'mainmenu', 'mm-play', 'mm-worlds', 'mm-settings', 'mm-about', 'mm-version',
+  'worlds', 'worlds-list', 'worlds-new', 'worlds-back',
   'settings', 'settings-tabs', 'settings-body', 'st-back', 'st-reset',
   'about', 'about-back', 'about-seed', 'about-stats',
-  'pause', 'btn-resume', 'btn-save', 'btn-pause-settings', 'btn-pause-about', 'btn-restart',
+  'pause', 'btn-resume', 'btn-save', 'btn-pause-settings', 'btn-pause-about', 'btn-exit-main', 'btn-restart',
   'inventory', 'inv-grid', 'loading', 'ld-msg', 'ld-bar', 'ld-pct', 'err',
 ];
 
@@ -40,10 +41,15 @@ class El {
     this.listeners = {};
     this.classNames = new Set();
     this.textContent = '';
-    this.innerHTML = '';
+    this._innerHTML = '';
     this.parentElement = null;
     this.attrs = {};
   }
+  // В настоящем DOM innerHTML='' удаляет детей. Раньше заглушка этого не
+  // делала, и buildTabs()/buildBody() копили старые узлы: обход вкладок
+  // бесконечно рос и съедал ~4 ГБ heap (тест падал с OOM).
+  set innerHTML(v) { this._innerHTML = String(v); if (v === '') this.children = []; }
+  get innerHTML() { return this._innerHTML; }
   get classList() {
     const self = this;
     return {
@@ -118,7 +124,7 @@ for (const id of IDS) {
   const el = new El('div');
   el.id = id;
   // Экраны по умолчанию скрыты (как в index.html с классом hidden), кроме меню
-  if (['settings', 'about', 'pause', 'inventory', 'loading'].includes(id)) el.classNames.add('hidden');
+  if (['worlds', 'settings', 'about', 'pause', 'inventory', 'loading'].includes(id)) el.classNames.add('hidden');
   byId.set(id, el);
   body.appendChild(el);
 }
@@ -216,6 +222,39 @@ check('экспорт __carbocraft содержит мир/игрока/ренд
 check('кадры меню отрисовываются без ошибок', runFrames(3) === 3);
 check('нет ошибок/предупреждений в консоли', errors.length === 0, errors.slice(0, 3).join(' | '));
 
+// ---------- Миры ----------
+try {
+  byId.get('mm-play').dispatch('click');
+  check('«Играть» открывает список миров', !byId.get('worlds').classNames.has('hidden') && byId.get('mainmenu').classNames.has('hidden'));
+  const empty = byId.get('worlds-list').children[0];
+  check('пустой список миров показывает подсказку', !!empty && String(empty.className).includes('world-empty'));
+  byId.get('worlds-back').dispatch('click');
+  check('«Назад» из миров возвращает главное меню', !byId.get('mainmenu').classNames.has('hidden') && byId.get('worlds').classNames.has('hidden'));
+
+  byId.get('mm-worlds').dispatch('click');
+  byId.get('worlds-new').dispatch('click');
+  const created = cfg.worlds[0];
+  check('«Новый мир» создаёт запись с названием-датой и временем',
+    cfg.worlds.length === 1 && !!created
+    && /^\d{2}\.\d{2}\.\d{4} · \d{2}:\d{2}:\d{2}/.test(created.name)
+    && locationStub.href.includes('?world=' + created.id) && locationStub.href.includes('play=1'));
+  byId.get('mm-worlds').dispatch('click');
+  const row = byId.get('worlds-list').children[0];
+  check('список миров показывает название созданного мира',
+    !!row && row.children[0] && row.children[0].children[0].textContent === created.name);
+  const del = row.children[1].children[1];
+  del.dispatch('click');
+  check('удаление мира требует подтверждения', del.textContent === 'Удалить?' && cfg.worlds.length === 1);
+  del.dispatch('click');
+  check('подтверждённое удаление убирает мир из списка', cfg.worlds.length === 0
+    && !!byId.get('worlds-list').children[0]
+    && String(byId.get('worlds-list').children[0].className).includes('world-empty'));
+  byId.get('worlds-back').dispatch('click');
+} catch (e) {
+  fail++;
+  console.log('  FAIL миры:', e.message);
+}
+
 // ---------- Меню настроек ----------
 try {
   byId.get('mm-settings').dispatch('click');
@@ -230,6 +269,39 @@ try {
     if (!byId.get('settings-body').children.length) { tabErr = 'пустая вкладка ' + tab.textContent; break; }
   }
   check('каждая вкладка настроек показывает поля', !tabErr, tabErr || '');
+
+  // Пресет качества: пять состояний, точные подсказки и переключение конвейера.
+  const qualityTab = byId.get('settings-tabs').children.find((t) => t.textContent === 'Качество');
+  if (qualityTab) qualityTab.dispatch('click');
+  const getQualityControls = () => {
+    const row = byId.get('settings-body').children.find((r) => String(r.className).includes('setrow-quality'));
+    if (!row) return null;
+    const wrap = row.children[1].children[0];
+    return { row, wrap, options: wrap.children.map((w) => ({ btn: w.children[0], tip: w.children[1] })) };
+  };
+  const qc = getQualityControls();
+  const expectedTips = [
+    'Этот Preset должен помогать на устройствах очень старых лет которые не могут выдержать даже базовую нагрузку.',
+    'Этот Preset может обеспечить высокую производительность на слабых устройствах или в очень нагруженных сценах.',
+    'Этот Preset создан для комфортной игры с нормальной производительностью на средних устройствах. Рекомендуется.',
+    'Этот Preset дает красивую графику на мощных устройствах.',
+    'Этот Preset обеспечивает самую возможную красивую графику на очень мощных компьютерах. Потребляет много VRAM и RAM!',
+  ];
+  check('качество: пять состояний и точные подсказки',
+    !!qc && qc.options.length === 5
+    && qc.options.map((o) => o.btn.textContent).join('|') === 'Ужасное|Низкое|Среднее|Высокое|Ультра'
+    && qc.options.every((o, i) => o.tip.textContent === expectedTips[i] && o.btn.title === expectedTips[i]));
+  if (qc) qc.options[3].btn.dispatch('click');
+  check('качество: Высокое включает HDR, увеличивает дальность и держит тени',
+    cfg.quality === 'high' && cfg.postMode === 'hdr' && cfg.world && cfg.renderer.shadowMap.enabled === true);
+  const qc2 = getQualityControls();
+  if (qc2) qc2.options[0].btn.dispatch('click');
+  check('качество: Ужасное отключает HDR-пост и тени',
+    cfg.quality === 'terrible' && cfg.postMode === 'direct' && cfg.renderer.shadowMap.enabled === false);
+  const qc3 = getQualityControls();
+  if (qc3) qc3.options[2].btn.dispatch('click');
+  check('качество: возврат на Среднее восстанавливает HDR и тени',
+    cfg.quality === 'medium' && cfg.postMode === 'hdr' && cfg.renderer.shadowMap.enabled === true);
   byId.get('st-back').dispatch('click');
 } catch (e) {
   fail++;
@@ -268,11 +340,14 @@ try {
 
   cfg.setTimeOfDay(0.25);
   const dayLight = cfg.daylight;
+  const sunNoon = cfg.sunDirection();
+  check('в полдень солнце в зените, а не у горизонта', sunNoon.y > 0.9, `y=${sunNoon.y.toFixed(3)}`);
   cfg.setTimeOfDay(0.75);
   const nightLight = cfg.daylight;
   check('днём светло', dayLight > 0.9, dayLight.toFixed(2));
   check('ночью темнее', nightLight < 0.1, nightLight.toFixed(2));
 
+  cfg.rebuildInventory();
   check('в инвентаре есть блоки', byId.get('inv-grid').children.length > 0, String(byId.get('inv-grid').children.length));
 
   const errorsAfter = errors.filter((e) => !/Не удалось сохранить/.test(e));

@@ -169,12 +169,31 @@ export class CanvasTexture {
   dispose() {}
 }
 
+export class DataTexture {
+  constructor(data, w, h, format) {
+    this.image = { data, width: w, height: h }; this.format = format; this.needsUpdate = false;
+  }
+  dispose() {}
+}
+
+export class DepthTexture {
+  constructor(w, h) {
+    this.image = { width: w, height: h }; this.format = 0; this.type = 0;
+    this.minFilter = 0; this.magFilter = 0; this.needsUpdate = false;
+  }
+  dispose() {}
+}
+
 export class WebGLRenderTarget {
   constructor(w, h, opts = {}) {
     this.width = w; this.height = h; this.texture = { colorSpace: '' };
     this.depthBuffer = opts.depthBuffer !== false; this.texture.colorSpace = '';
+    this.depthTexture = opts.depthTexture || null;
   }
-  setSize(w, h) { this.width = w; this.height = h; }
+  setSize(w, h) {
+    this.width = w; this.height = h;
+    if (this.depthTexture) { this.depthTexture.image.width = w; this.depthTexture.image.height = h; }
+  }
   dispose() {}
 }
 
@@ -238,6 +257,9 @@ export const DoubleSide = 6;
 export const FrontSide = 7;
 export const BackSide = 8;
 export const HalfFloatType = 9;
+export const UnsignedIntType = 10;
+export const DepthFormat = 11;
+export const RGBAFormat = 12;
 export const NoColorSpace = '';
 export const BasicShadowMap = 0;
 export const PCFShadowMap = 1;

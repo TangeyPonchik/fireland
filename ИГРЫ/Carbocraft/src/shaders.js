@@ -25,6 +25,7 @@ const AERIAL_PARS = /* glsl */`
   uniform float uDay;
   uniform vec3 uTorchColor;
   uniform float uTorchPower;
+  uniform float uQuality;
   varying vec3 vAerialWorldPos;
   varying float vBlockLight;
 `;
@@ -105,7 +106,34 @@ const WATER_FRAGMENT = /* glsl */`
     float spec = pow(max(dot(waveN, halfVec), 0.0), 80.0);
 
     vec3 base = mix(gl_FragColor.rgb, uWaterTint, 0.28);
-    gl_FragColor.rgb = min(base + uWaterHighlight * spec * 0.25, vec3(1.0));
+    base += uWaterHighlight * spec * 0.25;
+    // Высокое/Ультра: более живая вода — вторичная рябь, френелевский
+    // отблеск неба на скользящих углах и два луча солнечных искр.
+    // Среднее и ниже идут прежней веткой без изменений.
+    if (uQuality > 0.5) {
+      float micro = cos(p.x * 3.7 + p.y * 2.3 + t * 2.9) * 0.5
+                  + cos(p.y * 5.1 - p.x * 1.9 - t * 2.1) * 0.5;
+      vec3 detailN = normalize(waveN + vec3(
+        cos(p.x * 2.9 + t * 1.9) + micro * 0.55,
+        0.0,
+        sin(p.y * 3.3 - t * 2.2) - micro * 0.55
+      ) * uWaveAmp * 2.2);
+      float fres = pow(1.0 - clamp(dot(detailN, viewDir), 0.0, 1.0), 3.0);
+      vec3 skyRef = mix(uWaterTint, uSkyColor, 0.72);
+      // Лёгкое углубление тона: исходная вода на ярком солнце почти
+      // выбеливается, а глубокий синий + отражение неба читаются лучше.
+      vec3 deep = mix(base, uWaterTint * (1.05 + 0.20 * uDay), 0.64 + 0.05 * uQuality);
+      deep += vec3(0.08, 0.24, 0.38) * micro * 0.03 * uQuality;
+      base = mix(deep, skyRef, clamp((0.08 + fres * 0.55) * (0.65 + 0.2 * uQuality), 0.0, 0.5));
+      float ndh = max(dot(detailN, halfVec), 0.0);
+      // Узкие искры: высокие степени не дают всему водоёму выбеливаться,
+      // когда солнце в зените и half-vector почти совпадает с нормалью.
+      float glint = pow(ndh, 1200.0);
+      float sheen = pow(ndh, 64.0);
+      base += uWaterHighlight * (glint * 0.30 + sheen * 0.025) * (0.35 + 0.65 * uDay);
+      base += vec3(0.12, 0.30, 0.44) * micro * 0.03 * uQuality;
+    }
+    gl_FragColor.rgb = min(base, vec3(1.0));
   }
 `;
 
@@ -120,6 +148,9 @@ export function createSharedUniforms(THREE) {
     // насыщенность текстуры сохраняется, свет не вымывает её в белый.
     uTorchColor: { value: new THREE.Color(0xffb45e).convertSRGBToLinear() },
     uTorchPower: { value: 1.2 },
+    // 0 — Среднее и ниже; 1 — Высокое; 2 — Ультра. Управляет только
+    // дополнительными деталями шейдеров, не базовым освещением.
+    uQuality: { value: 0 },
     uAerialStrength: { value: 0.62 },
     uAerialFar: { value: 260 },
     uCamPos: { value: new THREE.Vector3() },

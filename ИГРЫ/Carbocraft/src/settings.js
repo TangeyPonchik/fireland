@@ -4,9 +4,74 @@
 // а apply*() в main.js применяет значения к реальным объектам движка.
 
 // v5: переделан свет и цвет (HDR + bloom, факелы тёплые точечные), добавлен
-//     день/ночь и масштаб картинки — старые сохранённые значения
-//     (экспозиция 0.75, насыщенность 1.5) затемняли новый HDR-конвейер.
+//     день/ночь и масштаб картинки. Ключ намеренно не менялся в v1.2.1:
+//     новые поля качества имеют безопасные значения по умолчанию, поэтому
+//     сохранённые настройки игроков продолжают работать.
 export const SETTINGS_KEY = 'carbocraft3:settings:v5';
+
+// Пять пресетов качества. profile — связанные параметры, которые пресет
+// выставляет при выборе; после этого их снова можно менять вручную.
+// effects — ступени визуального конвейера (их нельзя получить простым
+// ползунком): они включают улучшения только для «Высокого» и «Ультра».
+export const QUALITY_PRESETS = [
+  {
+    value: 'terrible', label: 'Ужасное',
+    tip: 'Этот Preset должен помогать на устройствах очень старых лет которые не могут выдержать даже базовую нагрузку.',
+    profile: { viewDistance: 2, shadowMapSize: 512, shadowRadius: 24, pixelRatio: 0.5, sharpMode: 2, shadowQuality: 0, shadowAutoUpdate: false, frameBudgetMs: 2 },
+    effects: { mode: 'direct', bloomIterations: 0, aoStrength: 0, aoRadius: 0, skyDetail: 0, sharpen: 0, grain: 0, shadows: false },
+  },
+  {
+    value: 'low', label: 'Низкое',
+    tip: 'Этот Preset может обеспечить высокую производительность на слабых устройствах или в очень нагруженных сценах.',
+    profile: { viewDistance: 4, shadowMapSize: 1024, shadowRadius: 32, pixelRatio: 0.7, sharpMode: 2, shadowQuality: 0, shadowAutoUpdate: false, frameBudgetMs: 3 },
+    effects: { mode: 'direct', bloomIterations: 0, aoStrength: 0, aoRadius: 0, skyDetail: 0, sharpen: 0, grain: 0, shadows: true },
+  },
+  {
+    value: 'medium', label: 'Среднее',
+    tip: 'Этот Preset создан для комфортной игры с нормальной производительностью на средних устройствах. Рекомендуется.',
+    profile: { viewDistance: 6, shadowMapSize: 2048, shadowRadius: 40, pixelRatio: 1, sharpMode: 2, shadowQuality: 1, shadowAutoUpdate: false, frameBudgetMs: 5 },
+    effects: { mode: 'hdr', bloomIterations: 1, aoStrength: 0, aoRadius: 0, skyDetail: 0, sharpen: 0, grain: 0, shadows: true },
+  },
+  {
+    value: 'high', label: 'Высокое',
+    tip: 'Этот Preset дает красивую графику на мощных устройствах.',
+    profile: { viewDistance: 8, shadowMapSize: 2048, shadowRadius: 48, pixelRatio: 1.25, sharpMode: 2, shadowQuality: 2, shadowAutoUpdate: false, frameBudgetMs: 7 },
+    effects: { mode: 'hdr', bloomIterations: 2, aoStrength: 0.58, aoRadius: 0.75, skyDetail: 1, sharpen: 0, grain: 0, shadows: true },
+  },
+  {
+    value: 'ultra', label: 'Ультра',
+    tip: 'Этот Preset обеспечивает самую возможную красивую графику на очень мощных компьютерах. Потребляет много VRAM и RAM!',
+    profile: { viewDistance: 10, shadowMapSize: 4096, shadowRadius: 64, pixelRatio: 1.5, sharpMode: 2, shadowQuality: 2, shadowAutoUpdate: false, frameBudgetMs: 8 },
+    effects: { mode: 'hdr', bloomIterations: 3, aoStrength: 0.78, aoRadius: 1.05, skyDetail: 2, sharpen: 0.18, grain: 0.015, shadows: true },
+  },
+];
+
+export const QUALITY_BY_VALUE = Object.fromEntries(QUALITY_PRESETS.map((p) => [p.value, p]));
+export const DEFAULT_QUALITY = 'medium';
+
+export function qualityPreset(value) {
+  return QUALITY_BY_VALUE[value] || QUALITY_BY_VALUE[DEFAULT_QUALITY];
+}
+
+// Выставляет связанные настройки выбранного пресета в values (мутирует объект).
+export function applyQualityPreset(values, value) {
+  const preset = qualityPreset(value);
+  values.quality = preset.value;
+  Object.assign(values, preset.profile);
+  return values;
+}
+
+// Возвращает ступени постобработки/шейдеров для текущего пресета.
+// FXAA доступен только в HDR-режиме и управляется тумблером «Сглаживание»;
+// в прямом режиме («Ужасное»/«Низкое») работает аппаратный MSAA канваса.
+export function effectsForQuality(value, antialias = true) {
+  const preset = qualityPreset(value);
+  return {
+    ...preset.effects,
+    quality: preset.value,
+    fxaa: preset.effects.mode === 'hdr' && antialias !== false,
+  };
+}
 
 // Группы для вкладок в меню настроек.
 export const GROUPS = [
@@ -32,11 +97,12 @@ export const SETTINGS = {
   fogDensity:   { group: 'graphics-color', label: 'Плотность тумана', type: 'range', min: 0, max: 3, step: 0.01, def: 0.85, hint: '1 — как задумано, 0 — выключить' },
 
   // ---------- Время суток ----------
-  dayNight:     { group: 'time', label: 'Смена дня и ночи', type: 'toggle', def: true, hint: 'ночью мир темнеет, факелы видны; в паузе — кнопка «Спать»' },
+  dayNight:     { group: 'time', label: 'Смена дня и ночи', type: 'toggle', def: true, hint: 'ночью мир темнеет и видны факелы; спать можно в кровати ночью' },
   dayLength:    { group: 'time', label: 'Длина суток, мин', type: 'range', min: 4, max: 60, step: 1, def: 20, hint: 'полный цикл день + ночь; 20 мин — как в Minecraft, 8 — «марафон в темноте»' },
   lightSources: { group: 'time', label: 'Свет факелов', type: 'range', min: 0, max: 2, step: 0.05, def: 1, hint: 'яркость света факелов, светокамня и светильников' },
 
   // ---------- Качество ----------
+  quality:      { group: 'graphics-quality', label: 'Качество (может повлиять на производительность)', type: 'quality', def: DEFAULT_QUALITY },
   viewDistance: { group: 'graphics-quality', label: 'Дальность прорисовки', type: 'range', min: 2, max: 12, step: 1, def: 6, hint: 'радиус в чанках (16 блоков каждый)' },
   shadowMapSize:{ group: 'graphics-quality', label: 'Разрешение теней', type: 'select', def: 2048,
                   options: [{ value: 512, label: '512 — быстро' }, { value: 1024, label: '1024' }, { value: 2048, label: '2048 — по умолчанию' }, { value: 4096, label: '4096 — чётко' }] },
@@ -51,7 +117,7 @@ export const SETTINGS = {
   shadowQuality:{ group: 'graphics-quality', label: 'Качество теней', type: 'select', def: 1,
                   options: [{ value: 0, label: 'Быстрое (резкие края)' }, { value: 1, label: 'Обычное — по умолчанию' }, { value: 2, label: 'Мягкое (дорого)' }] },
   shadowAutoUpdate: { group: 'graphics-quality', label: 'Обновлять тени каждый кадр', type: 'toggle', def: false, hint: 'выключено — тени пересчитываются только при движении, это заметно быстрее' },
-  antialias:    { group: 'graphics-quality', label: 'Сглаживание', type: 'toggle', def: true, hint: 'включается после перезагрузки страницы' },
+  antialias:    { group: 'graphics-quality', label: 'Сглаживание', type: 'toggle', def: true, hint: 'FXAA в HDR-режиме («Среднее» и выше); в «Ужасном/Низком» — аппаратное сглаживание' },
   frameBudgetMs: { group: 'graphics-quality', label: 'Время на чанки', type: 'range', min: 1, max: 16, step: 1, def: 5, hint: 'мс на построение чанков за кадр; меньше — плавнее, больше — быстрее грузится' },
 
   // ---------- Вода ----------
@@ -84,6 +150,7 @@ function coerce(key, raw) {
   const s = SETTINGS[key];
   if (!s) return undefined;
   if (s.type === 'toggle') return !!raw;
+  if (s.type === 'quality') return QUALITY_BY_VALUE[raw] ? raw : s.def;
   if (s.type === 'select') {
     const allowed = s.options.map(o => o.value);
     return allowed.includes(raw) ? raw : s.def;

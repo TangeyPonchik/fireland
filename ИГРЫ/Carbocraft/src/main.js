@@ -10,7 +10,13 @@ import { createAtlasTexture, createMaterials, createSky, PostFX, setAnisotropy }
 import { chunkMeshesFor, disposeChunkMeshes } from './chunkmeshes.js';
 import { Player } from './player.js';
 import { createMenuUI } from './menu.js';
-import { save as saveSettings } from './settings.js';
+import {
+  save as saveSettings, effectsForQuality, qualityPreset,
+} from './settings.js';
+import {
+  loadWorlds, migrateLegacyWorlds, getWorldRecord, createWorldRecord,
+  deleteWorldRecord, touchWorldRecord, pickWorldSeed,
+} from './worlds.js';
 import { BreakProgress, BreakParticles } from './breaking.js';
 import {
   createSharedUniforms, createWaterUniforms,
@@ -19,7 +25,15 @@ import {
 
 // ---------- Конфиг ----------
 const params = new URLSearchParams(location.search);
-const SEED = Number(params.get('seed')) || 20260101;
+const DEFAULT_SEED = 20260101;
+const querySeed = Number(params.get('seed')) || null;
+let pendingQuerySeed = querySeed;
+const requestedWorldId = params.get('world');
+// Старые одиночные сохранения из carbocraft2:edits:<seed> становятся
+// записями реестра при первом запуске новой версии.
+migrateLegacyWorlds();
+let activeWorld = requestedWorldId ? getWorldRecord(requestedWorldId) : null;
+const SEED = activeWorld ? activeWorld.seed : (querySeed || DEFAULT_SEED);
 const SAVE_EVERY = 5000;
 // Шаг привязки солнца к сетке теней, в текселях карты. Чем больше, тем реже
 // пересчитывается shadow map при движении и тем ровнее FPS.
@@ -35,6 +49,7 @@ let showItemNameEnabled = true;
 let waterSpeed = 4;
 let dayNightEnabled = true;
 let dayLengthMinutes = 20;
+let currentQuality = 'medium';
 
 // Время суток: 0..1 по суткам. 0.25 — полдень, 0.75 — полночь (MC-подобно).
 let timeOfDay = 0.25;
@@ -136,8 +151,8 @@ applyBlockShaders(materials.transparent, shaderUniforms);
 applyWaterShaders(materials.water, shaderUniforms, waterUniforms);
 
 // ---------- Мир и игрок ----------
-const world = new World(SEED);
-const loadedEdits = world.loadEdits();
+const world = new World(SEED, activeWorld ? activeWorld.storageId : `preview-${SEED}`);
+const loadedEdits = activeWorld ? world.loadEdits() : 0;
 if (world.droppedEdits) console.warn(`Carbocraft: отброшено ${world.droppedEdits} битых правок мира`);
 const player = new Player(world, camera);
 const waterSim = new WaterSim(world);
@@ -1015,6 +1030,7 @@ function flashHint(text) {
 const btnResume = document.getElementById('btn-resume');
 const btnSave = document.getElementById('btn-save');
 const btnRestart = document.getElementById('btn-restart');
+const btnExitMain = document.getElementById('btn-exit-main');
 const loadingEl = document.getElementById('loading');
 const ldMsg = document.getElementById('ld-msg');
 const ldBar = document.getElementById('ld-bar');
@@ -1044,6 +1060,36 @@ function startPlaying() {
   player.tryLock();
   player.setCursorHidden(true);
   requestAnimationFrame(() => { player.enabled = true; player.tryLock(); });
+}
+
+function persistCurrentWorld(played = true) {
+  if (!activeWorld) return false;
+  const ok = world.saveEdits();
+  touchWorldRecord(activeWorld.id, { now: Date.now(), played });
+  return ok;
+}
+
+function worldUrl(id, play = false) {
+  return location.pathname + '?world=' + encodeURIComponent(id) + (play ? '&play=1' : '');
+}
+
+function createNewWorldAndOpen() {
+  // Старый мир не стирается: сохраняем его правки и создаём отдельную запись
+  // в реестре. Новый мир сразу открывается по URL с play=1.
+  if (worldStarted && activeWorld) persistCurrentWorld(true);
+  // ?seed=… из отладочной ссылки используем для первого нового мира, затем
+  // переходим на обычный случайный seed.
+  const seed = pendingQuerySeed !== null ? pendingQuerySeed : pickWorldSeed();
+  pendingQuerySeed = null;
+  const rec = createWorldRecord(seed);
+  location.href = worldUrl(rec.id, true);
+  return rec.id;
+}
+
+function exitToMainMenu() {
+  if (activeWorld) persistCurrentWorld(true);
+  if (document.pointerLockElement) document.exitPointerLock();
+  location.href = activeWorld ? worldUrl(activeWorld.id, false) : location.pathname;
 }
 
 btnResume.addEventListener('click', startPlaying);
@@ -1085,15 +1131,14 @@ player.onLockChange = (locked) => {
 
 btnSave.addEventListener('click', () => {
   const ok = world.saveEdits();
+  if (activeWorld) touchWorldRecord(activeWorld.id, { now: Date.now(), played: true });
   btnSave.textContent = ok ? 'Сохранено ✓' : 'Ошибка сохранения';
   setTimeout(() => { btnSave.textContent = 'Сохранить мир'; }, 1500);
   saveSettings(ui.values());
 });
 
-btnRestart.addEventListener('click', () => {
-  localStorage.removeItem(`carbocraft2:edits:${SEED}`);
-  location.href = location.pathname + '?seed=' + Math.floor(Math.random() * 1e9);
-});
+if (btnExitMain) btnExitMain.addEventListener('click', exitToMainMenu);
+btnRestart.addEventListener('click', createNewWorldAndOpen);
 
 document.addEventListener('keydown', (e) => {
   if (e.code !== 'Escape') return;
@@ -1112,7 +1157,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 function debugOverlayOpen() {
-  for (const id of ['settings', 'about']) {
+  for (const id of ['settings', 'about', 'worlds']) {
     const el = document.getElementById(id);
     if (!el || el.classList.contains('hidden')) continue;
     return true;
@@ -1261,12 +1306,16 @@ function daylightAt(t) {
 
 function updateDayNight(force = false) {
   const t = timeOfDay;
-  // Направление солнца: вращается по кругу в плоскости XZ-Y.
+  // Направление солнца согласовано с daylightAt: в полдень (t=0.25) оно
+  // в зените, к 18:00 опускается к горизонту. Раньше здесь стоял sin(ang)
+  // для высоты — солнце оказывалось в зените вечером, а в полдень висело
+  // у горизонта огромным диском и давало длинные тени при дневном свете.
   const ang = (t - 0.25) * Math.PI * 2;
-  SUN_DIR.set(Math.cos(ang) * 0.85, Math.sin(ang), Math.cos(ang) * 0.45).normalize();
+  const sx = Math.sin(ang), cy = Math.cos(ang);
+  SUN_DIR.set(sx * 0.85, cy, sx * 0.45).normalize();
   if (SUN_DIR.y < 0.02) {
     // Ночью «солнце» превращается в луну (слабая подсветка сверху).
-    SUN_DIR.set(-Math.cos(ang) * 0.6, Math.max(0.25, -Math.sin(ang) * 0.9), -Math.cos(ang) * 0.35).normalize();
+    SUN_DIR.set(-sx * 0.6, Math.max(0.25, -cy * 0.9), -sx * 0.35).normalize();
   }
 
   daylight = daylightAt(t);
@@ -1498,7 +1547,7 @@ function frame() {
     const hour = Math.floor(((timeOfDay + 0.25) % 1) * 24);
     const hud =
       `Carbocraft · seed ${SEED}\n` +
-      `FPS ${fps}   чанков ${world.chunks.size}   меш ${meshMsAvg.toFixed(1)} мс   ${hour}:00\n` +
+      `FPS ${fps}   чанков ${world.chunks.size}   меш ${meshMsAvg.toFixed(1)} мс   ${hour}:00 · ${qualityPreset(currentQuality).label}\n` +
       `X ${player.pos.x.toFixed(1)}  Y ${player.pos.y.toFixed(1)}  Z ${player.pos.z.toFixed(1)}\n` +
       `${mode}   блок: ${blockName}`;
     if (hud !== lastHudText) { statsEl.textContent = hud; lastHudText = hud; }
@@ -1541,7 +1590,10 @@ window.addEventListener('resize', () => {
   post.resize(innerWidth, innerHeight);
 });
 
-window.addEventListener('beforeunload', () => world.saveEdits());
+window.addEventListener('beforeunload', () => {
+  // Не создаём «пустое» сохранение, если игрок только смотрел главное меню.
+  if (worldStarted && activeWorld) world.saveEdits();
+});
 
 // Диагностика (можно вызывать из консоли)
 window.__carbocraft = {
@@ -1553,6 +1605,11 @@ window.__carbocraft = {
   get daylight() { return daylight; },
   getTimeOfDay() { return timeOfDay; },
   get stats() { return { chunks: world.chunks.size, edits: countEdits(), saveOk: lastSaveOk }; },
+  get quality() { return currentQuality; },
+  get postMode() { return post.mode; },
+  get activeWorld() { return activeWorld; },
+  get worlds() { return listSavedWorlds(); },
+  sunDirection() { return { x: SUN_DIR.x, y: SUN_DIR.y, z: SUN_DIR.z }; },
   meshStats() {
     let meshes = 0, verts = 0;
     for (const [, c] of world.chunks) {
@@ -1572,6 +1629,7 @@ window.__carbocraft = {
   placeBlock,
   rotateAt,
   breakBlockAt,
+  rebuildInventory: buildInventory,
 };
 
 function countEdits() { let n = 0; for (const [, m] of world.edits) n += m.size; return n; }
@@ -1580,6 +1638,9 @@ function countEdits() { let n = 0; for (const [, m] of world.edits) n += m.size;
 let baseSettings = { sunIntensity: 2.7, hemiIntensity: 2.35, ambientIntensity: 0.55, pixelRatio: 1, sharpMode: 2 };
 
 function applySettings(s) {
+  const preset = qualityPreset(s.quality);
+  const fx = effectsForQuality(s.quality, s.antialias);
+  currentQuality = preset.value;
   baseSettings = {
     sunIntensity: s.sunIntensity,
     hemiIntensity: s.hemiIntensity,
@@ -1605,6 +1666,15 @@ function applySettings(s) {
   applyPixelRatio(s.pixelRatio, s.sharpMode);
   if (Math.abs(prevPixelRatio - renderer.getPixelRatio()) > 1e-3) {
     post.resize(innerWidth, innerHeight);
+  }
+
+  // Тени: «Ужасное» полностью отключает shadow pass и перекомпилирует
+  // материалы без shadow-sampler'ов. Остальные пресеты их включают.
+  const shadowsWere = renderer.shadowMap.enabled;
+  renderer.shadowMap.enabled = fx.shadows;
+  sun.castShadow = fx.shadows;
+  if (shadowsWere !== fx.shadows) {
+    for (const m of Object.values(materials)) m.needsUpdate = true;
   }
 
   if (sun.shadow.mapSize.x !== s.shadowMapSize) {
@@ -1657,33 +1727,90 @@ function applySettings(s) {
 
   if (shaderUniforms.uTorchPower) shaderUniforms.uTorchPower.value = s.lightSources;
 
+  // Ступени графики. Среднее остаётся прежним HDR-конвейером (плюс FXAA по
+  // тумблеру), High/Ultra включают SSAO, многослойный bloom, улучшенное небо
+  // и воду; Ultra добавляет sharpen, зерно и 20 лучей AO.
+  const visualQuality = preset.value === 'ultra' ? 2 : preset.value === 'high' ? 1 : 0;
+  shaderUniforms.uQuality.value = visualQuality;
+  sky.material.uniforms.uSkyDetail.value = fx.skyDetail;
+  post.setOptions({
+    mode: fx.mode,
+    bloomIterations: fx.bloomIterations,
+    aoStrength: fx.aoStrength,
+    aoRadius: fx.aoRadius,
+    fxaa: fx.fxaa,
+    sharpen: fx.sharpen,
+    grain: fx.grain,
+    quality: fx.quality,
+  });
+
   // Сила света зависит от времени суток — пересчитать немедленно.
   updateDayNight(true);
   pausedNeedsRender = true;
 }
 
 // ---------- Запуск ----------
+async function playActiveWorld() {
+  if (worldStarted || starting) return;
+  if (!activeWorld) { ui.openWorlds(); return; }
+  const rec = getWorldRecord(activeWorld.id);
+  if (!rec) {
+    activeWorld = null;
+    ui.openWorlds();
+    return;
+  }
+  activeWorld = touchWorldRecord(activeWorld.id, { now: Date.now(), played: true }) || activeWorld;
+  starting = true;
+  loadingEl.classList.remove('hidden');
+  setLoadProgress(0, 'Подготовка…');
+
+  await new Promise((r) => setTimeout(r, 30));
+
+  try {
+    await boot(setLoadProgress);
+    loadingEl.classList.add('hidden');
+    startPlaying();
+  } catch (err) {
+    starting = false;
+    loadingEl.classList.add('hidden');
+    ui.openMain();
+    window.showError?.('Не удалось создать мир: ' + (err && err.message ? err.message : err));
+    console.error('[boot] ошибка генерации мира:', err);
+  }
+}
+
+function listSavedWorlds() {
+  return loadWorlds().map((w) => ({ ...w, active: !!activeWorld && activeWorld.id === w.id }));
+}
+
+function openSavedWorld(id) {
+  const rec = getWorldRecord(id);
+  if (!rec) { ui.openWorlds(); return; }
+  if (activeWorld && activeWorld.id === id &&
+      world.seed === rec.seed && world.storageId === rec.storageId) {
+    // Мир уже загружен в память (например, после выхода в главное меню):
+    // запускаем без лишней перезагрузки страницы.
+    playActiveWorld();
+    return;
+  }
+  location.href = worldUrl(id, true);
+}
+
+function removeSavedWorld(id) {
+  deleteWorldRecord(id);
+  if (activeWorld && activeWorld.id === id) {
+    // Если удалили выбранный, но ещё не запущенный мир, не позволяем
+    // beforeunload/следующий запуск записать его правки обратно.
+    activeWorld = null;
+  }
+  return listSavedWorlds();
+}
+
 const ui = createMenuUI({
-  async onPlay() {
-    if (worldStarted || starting) return;
-    starting = true;
-    loadingEl.classList.remove('hidden');
-    setLoadProgress(0, 'Подготовка…');
-
-    await new Promise((r) => setTimeout(r, 30));
-
-    try {
-      await boot(setLoadProgress);
-      loadingEl.classList.add('hidden');
-      startPlaying();
-    } catch (err) {
-      starting = false;
-      loadingEl.classList.add('hidden');
-      ui.openMain();
-      window.showError?.('Не удалось создать мир: ' + (err && err.message ? err.message : err));
-      console.error('[boot] ошибка генерации мира:', err);
-    }
-  },
+  onOpenWorld: openSavedWorld,
+  onNewWorld: createNewWorldAndOpen,
+  onDeleteWorld: removeSavedWorld,
+  getWorlds: listSavedWorlds,
   onApplySettings: applySettings,
   onResetSettings: applySettings,
   onOverlayChange(open) {
@@ -1710,4 +1837,11 @@ const ui = createMenuUI({
 const initialSettings = ui.values();
 applySettings(initialSettings);
 requestAnimationFrame(frame);
+// Переход из «Миров» (открыть существующий или создать новый) ставит play=1:
+// после перезагрузки сразу запускаем выбранный мир, без повторного клика.
+if (activeWorld && params.get('play') === '1') {
+  try { history.replaceState(null, '', worldUrl(activeWorld.id, false)); } catch { /* ignore */ }
+  ui.hideAll();
+  playActiveWorld();
+}
 console.log('Carbocraft запущен · сид', SEED, '· меню до генерации мира');

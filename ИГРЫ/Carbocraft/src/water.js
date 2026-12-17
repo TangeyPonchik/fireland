@@ -196,6 +196,14 @@ const DIRS4 = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 
 // ---------- Свет источников ----------
 
+// Таблицы по id собираются один раз на модуль, а не на каждый чанк.
+const LIGHT_BLOCK = new Uint8Array(256);
+const LIGHT_PASS = new Uint8Array(256);
+for (let id = 0; id < 256; id++) {
+  LIGHT_BLOCK[id] = BLOCKS[id] ? 1 : 0;
+  LIGHT_PASS[id] = lightPasses(id) ? 1 : 0;
+}
+
 // Полная BFS-заливка света для одного чанка (включая источники соседей).
 export function fillLight(world, chunk) {
   if (!chunk.light) chunk.light = new Uint8Array(CHUNK * HEIGHT * CHUNK);
@@ -205,37 +213,72 @@ export function fillLight(world, chunk) {
   const flat = S * S;
   const queue = [];
   const lx = chunk.light;
-  // Кэш «пропускает ли блок свет» по id: 6 соседей × каждый шаг BFS.
-  const passCache = new Uint8Array(256);
-  for (let id = 0; id < 256; id++) passCache[id] = lightPasses(id) ? 1 : 0;
-  const BLOCK = new Uint8Array(256);
-  for (let id = 0; id < 256; id++) BLOCK[id] = BLOCKS[id] ? 1 : 0;
 
-  const seed = (chunkX, chunkZ, blocks) => {
-    const ox = chunkX * S, oz = chunkZ * S;
-    for (let y = 0; y < HEIGHT; y++) {
-      for (let z = 0; z < S; z++) {
-        for (let x = 0; x < S; x++) {
-          const v = lightOf(blocks[(y * S + z) * S + x]);
-          if (!v) continue;
-          const wx = ox + x, wz = oz + z;
-          const ix = wx - chunk.cx * S, iz = wz - chunk.cz * S;
-          if (ix < 0 || ix >= S || iz < 0 || iz >= S) continue;
-          const i = (y * S + iz) * S + ix;
-          if (lx[i] >= v) continue;
-          lx[i] = v;
-          queue.push(i, v);
-        }
+  // Свои источники: только реальный диапазон высот чанка, а не все 96 слоёв.
+  const blocks = chunk.blocks;
+  const y0 = Math.max(0, chunk.minY ?? 0);
+  const y1 = Math.min(HEIGHT - 1, chunk.maxY ?? HEIGHT - 1);
+  for (let y = y0; y <= y1; y++) {
+    const row = y << 8;
+    for (let z = 0; z < S; z++) {
+      const base = row | (z << 4);
+      for (let x = 0; x < S; x++) {
+        const v = lightOf(blocks[base | x]);
+        if (!v) continue;
+        const i = base | x;
+        if (lx[i] >= v) continue;
+        lx[i] = v;
+        queue.push(i, v);
       }
     }
-  };
+  }
 
-  seed(chunk.cx, chunk.cz, chunk.blocks);
+  // Свет из соседнего чанка, стоящий вплотную к границе. Раньше цикл по
+  // четырём соседям перебирал все 32 768 клеток каждого, но координаты
+  // отбрасывались проверкой границ — эффекта не было вообще. Теперь читаем
+  // только пограничный слой и заносим ослабленный на 1 уровень свет внутрь.
   if (world && world.getChunk) {
-    for (const [cdx, cdz] of DIRS4) {
-      const c = world.getChunk(chunk.cx + cdx, chunk.cz + cdz);
-      if (c) seed(c.cx, c.cz, c.blocks);
-    }
+    const inject = (dx, dz) => {
+      const c = world.getChunk(chunk.cx + dx, chunk.cz + dz);
+      if (!c) return;
+      const nb = c.blocks;
+      const ny0 = Math.max(0, c.minY ?? 0);
+      const ny1 = Math.min(HEIGHT - 1, c.maxY ?? HEIGHT - 1);
+      // Локальная координата источника в соседе и целевая клетка у нас.
+      const sx = dx === 1 ? 0 : dx === -1 ? S - 1 : -1;
+      const sz = dz === 1 ? 0 : dz === -1 ? S - 1 : -1;
+      // Сосед справа (dx=+1) светит в нашу правую кромку x=S-1, сосед слева
+      // (dx=-1) — в левую x=0.
+      const tx = dx === 1 ? S - 1 : dx === -1 ? 0 : -1;
+      const tz = dz === 1 ? S - 1 : dz === -1 ? 0 : -1;
+      for (let y = ny0; y <= ny1; y++) {
+        const row = y << 8;
+        if (dx !== 0) {
+          for (let z = 0; z < S; z++) {
+            const srcId = nb[row | (z << 4) | sx];
+            const v = lightOf(srcId);
+            if (v <= 1) continue;
+            const ti = row | (z << 4) | tx;
+            const tid = blocks[ti];
+            if (!LIGHT_BLOCK[tid] || !LIGHT_PASS[tid]) continue;
+            const nl = v - 1;
+            if (lx[ti] < nl) { lx[ti] = nl; queue.push(ti, nl); }
+          }
+        } else {
+          for (let x = 0; x < S; x++) {
+            const srcId = nb[row | (sz << 4) | x];
+            const v = lightOf(srcId);
+            if (v <= 1) continue;
+            const ti = row | (tz << 4) | x;
+            const tid = blocks[ti];
+            if (!LIGHT_BLOCK[tid] || !LIGHT_PASS[tid]) continue;
+            const nl = v - 1;
+            if (lx[ti] < nl) { lx[ti] = nl; queue.push(ti, nl); }
+          }
+        }
+      }
+    };
+    inject(-1, 0); inject(1, 0); inject(0, -1); inject(0, 1);
   }
 
   let head = 0;
@@ -263,8 +306,8 @@ export function fillLight(world, chunk) {
       const ni = n[k];
       if (ni < 0) continue;
       const nid = chunk.blocks[ni];
-      if (!BLOCK[nid]) continue;
-      if (!passCache[nid]) continue; // через непрозрачный блок свет не идёт
+      if (!LIGHT_BLOCK[nid]) continue;
+      if (!LIGHT_PASS[nid]) continue; // через непрозрачный блок свет не идёт
       if (lx[ni] >= nlv) continue;
       lx[ni] = nlv;
       queue.push(ni, nlv);

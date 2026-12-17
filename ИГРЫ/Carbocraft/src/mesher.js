@@ -59,12 +59,20 @@ export function lightFactor(level) {
 // «Тонкая/декоративная» форма: не перекрывает грань соседа целиком.
 const THIN_SHAPES = new Set(['cross', 'torch', 'ladder', 'pane', 'fence', 'slab', 'steps',
   'lamp', 'door', 'door_top', 'bed', 'bed_top']);
+// Горячие таблицы по id: избавляют мешер от повторных обращений к BLOCKS
+// и Set-поисков на каждой грани/углу (миллионы вызовов при загрузке мира).
+const FULL_CUBE = new Uint8Array(256);
+const SHADEABLE = new Uint8Array(256);
+for (const [key, b] of Object.entries(BLOCKS)) {
+  const id = Number(key);
+  if (!b || id <= 0 || id > 255) continue;
+  SHADEABLE[id] = shades(id) ? 1 : 0;
+  if (b.opaque === true && b.transparent !== true && !THIN_SHAPES.has(shapeOf(id))) FULL_CUBE[id] = 1;
+}
 function isFullCube(id) {
-  const b = BLOCKS[id];
   // Листва непрозрачна только в смысле «не смешивается альфой»: у неё
   // alpha-cutout дырки, поэтому она не должна скрывать грани соседей.
-  if (!b || b.opaque !== true || b.transparent === true) return false;
-  return !THIN_SHAPES.has(shapeOf(id));
+  return FULL_CUBE[id] === 1;
 }
 
 export function buildChunkGeometry(world, chunk, atlas, biomeTints) {
@@ -86,14 +94,14 @@ export function buildChunkGeometry(world, chunk, atlas, biomeTints) {
   const get = (lx, ly, lz) => {
     if (lx >= 0 && lx < CHUNK && lz >= 0 && lz < CHUNK) {
       if (ly < 0 || ly >= HEIGHT) return B.AIR;
-      return chunk.blocks[chunk.index(lx, ly, lz)];
+      return chunk.blocks[(ly << 8) | (lz << 4) | lx];
     }
     return world.blockAt(ox + lx, ly, oz + lz);
   };
   const getMeta = (lx, ly, lz) => {
     if (lx >= 0 && lx < CHUNK && lz >= 0 && lz < CHUNK) {
       if (ly < 0 || ly >= HEIGHT) return 0;
-      return meta ? meta[chunk.index(lx, ly, lz)] : 0;
+      return meta ? meta[(ly << 8) | (lz << 4) | lx] : 0;
     }
     return world.metaAt ? world.metaAt(ox + lx, ly, oz + lz) : 0;
   };
@@ -123,7 +131,7 @@ export function buildChunkGeometry(world, chunk, atlas, biomeTints) {
     if (lx < 0 || lx >= CHUNK || lz < 0 || lz >= CHUNK || ly < 0 || ly >= HEIGHT) {
       return world.lightAt ? world.lightAt(ox + lx, ly, oz + lz) : 0;
     }
-    return light[chunk.index(lx, ly, lz)];
+    return light[(ly << 8) | (lz << 4) | lx];
   };
 
   // Свет на 4 углах грани: берём свет в клетке ПЕРЕД гранью и усредняем его
@@ -164,6 +172,16 @@ export function buildChunkGeometry(world, chunk, atlas, biomeTints) {
   };
 
   const light4 = [0, 0, 0, 0];
+  const ao4 = [1, 1, 1, 1];
+  // Полный UV-квадрат тайла тоже неизменен: один массив на тайл, а не на грань.
+  const uvFullCache = new Map();
+  const uvFull = (box) => {
+    let uv = uvFullCache.get(box);
+    if (!uv) { uv = subUV(box, 0, 1); uvFullCache.set(box, uv); }
+    return uv;
+  };
+  // Наборы тайлов (side/top/bottom) зависят только от id — кэшируем на чанк.
+  const tileSets = new Array(256);
 
   // Закрыта ли грань клетки к соседу по нормали n. Используется для граней
   // коробок, доходящих до границы клетки, и для полных кубов. Закрывает:
@@ -297,7 +315,7 @@ export function buildChunkGeometry(world, chunk, atlas, biomeTints) {
         }
       }
       const sign = SIGNS[q.fi];
-      const aoArr = aoOn ? aoMatrix(get, x, y, z, q.n, sign) : null;
+      const aoArr = aoOn ? aoMatrix(get, x, y, z, q.n, sign, ao4) : null;
       const ls = cornerLight(x + q.n[0], y + q.n[1], z + q.n[2], q.n, sign, light4);
       const base = tgt.pos.length / 3;
       for (let k = 0; k < 4; k++) {
@@ -323,7 +341,7 @@ export function buildChunkGeometry(world, chunk, atlas, biomeTints) {
 
   // Одиночный квад по 4 точкам.
   const pushQuad = (tgt, pts, box, tint, shade, lit, n, flip = false, uvOverride = null) => {
-    const uvs = uvOverride || subUV(box, 0, 1);
+    const uvs = uvOverride || uvFull(box);
     const [cr, cg, cb] = tint;
     const base = tgt.pos.length / 3;
     for (let k = 0; k < 4; k++) {
@@ -353,6 +371,7 @@ export function buildChunkGeometry(world, chunk, atlas, biomeTints) {
   // Тайлы блока по граням (side/top/bottom), с учётом «боковых» тайлов
   // (у кровати бока — доски, у двери торцы — доски).
   const tileSetOf = (id) => {
+    if (tileSets[id]) return tileSets[id];
     const def = BLOCKS[id];
     const base = tileFor(id, 'side') || 'stone';
     const t = { all: atlas.uvOf(base), side: atlas.uvOf(base), top: atlas.uvOf(tileFor(id, 'top') || base), bottom: atlas.uvOf(tileFor(id, 'bottom') || base) };
@@ -362,6 +381,7 @@ export function buildChunkGeometry(world, chunk, atlas, biomeTints) {
       if (st.top) t.top = atlas.uvOf(st.top);
       if (st.side) t.side = atlas.uvOf(st.side);
     }
+    tileSets[id] = t;
     return t;
   };
 
@@ -404,8 +424,8 @@ export function buildChunkGeometry(world, chunk, atlas, biomeTints) {
         if (boxFaceClosed(x, y, z, f)) continue;
       }
       const tbox = ts[f.face] || ts.side;
-      const uvs = subUV(tbox, 0, 1);
-      const aoArr = shades(id) ? aoMatrix(get, x, y, z, f.n, SIGNS[fi]) : null;
+      const uvs = uvFull(tbox);
+      const aoArr = SHADEABLE[id] ? aoMatrix(get, x, y, z, f.n, SIGNS[fi], ao4) : null;
       const ls = cornerLight(nx, ny, nz, f.n, SIGNS[fi], light4);
       const [cr, cg, cb] = tint;
       const base = target.pos.length / 3;
@@ -426,6 +446,46 @@ export function buildChunkGeometry(world, chunk, atlas, biomeTints) {
         } else {
           target.nrm.push(f.n[0], f.n[1], f.n[2]);
         }
+      }
+      const c0 = target.col[(base + 0) * 3], c1 = target.col[(base + 1) * 3];
+      const c2 = target.col[(base + 2) * 3], c3 = target.col[(base + 3) * 3];
+      if (Math.abs(c1 - c3) > Math.abs(c0 - c2)) {
+        target.idx.push(base + 1, base + 2, base + 3, base + 1, base + 3, base);
+      } else {
+        target.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+      }
+    }
+  };
+
+  // ---------- Быстрый путь для обычного непрозрачного куба ----------
+  // Большинство блоков мира — камень, земля, доски, трава. Для них не нужны
+  // проверки воды/стекла/прозрачности; грань закрывает полный куб или
+  // неполный сосед, реально покрывший всю грань (например, открытая дверь).
+  const emitOpaqueCube = (x, y, z, id, target, tint) => {
+    const ts = tileSetOf(id);
+    const [cr, cg, cb] = tint;
+    for (let fi = 0; fi < 6; fi++) {
+      const f = FACES[fi];
+      if ((f.n[0] !== 0 || f.n[2] !== 0) && !neighborReady(x + f.n[0], z + f.n[2])) {
+        needsNeighbors = true;
+        continue;
+      }
+      const nx = x + f.n[0], ny = y + f.n[1], nz = z + f.n[2];
+      if (isFullCube(get(nx, ny, nz))) continue;
+      if (boxFaceClosed(x, y, z, f)) continue;
+      const tbox = ts[f.face] || ts.side;
+      const uvs = uvFull(tbox);
+      const aoArr = aoMatrix(get, x, y, z, f.n, SIGNS[fi], ao4);
+      const ls = cornerLight(nx, ny, nz, f.n, SIGNS[fi], light4);
+      const base = target.pos.length / 3;
+      for (let k = 0; k < 4; k++) {
+        const c = f.corners[k];
+        target.pos.push(x + c[0], y + c[1], z + c[2]);
+        target.uv.push(uvs[k][0], uvs[k][1]);
+        const sh = f.shade * (0.5 + 0.5 * aoArr[k]);
+        target.col.push(cr * sh, cg * sh, cb * sh);
+        target.light.push(lightFactor(ls[k]));
+        target.nrm.push(f.n[0], f.n[1], f.n[2]);
       }
       const c0 = target.col[(base + 0) * 3], c1 = target.col[(base + 1) * 3];
       const c2 = target.col[(base + 2) * 3], c3 = target.col[(base + 3) * 3];
@@ -640,8 +700,9 @@ export function buildChunkGeometry(world, chunk, atlas, biomeTints) {
   // ---------- Главный обход ----------
   for (let y = yStart; y <= yEnd; y++) {
     for (let z = 0; z < CHUNK; z++) {
+      const rowBase = (y << 8) | (z << 4);
       for (let x = 0; x < CHUNK; x++) {
-        const idx = chunk.index(x, y, z);
+        const idx = rowBase | x;
         const id = chunk.blocks[idx];
         if (id === B.AIR) continue;
         const def = BLOCKS[id];
@@ -654,6 +715,7 @@ export function buildChunkGeometry(world, chunk, atlas, biomeTints) {
         if (shape === 'torch') { emitTorch(plants, x, y, z, id, tint, mv); continue; }
         if (shape === 'ladder') { emitLadder(plants, x, y, z, id, tint, mv); continue; }
         if (id === B.LAMP) { emitLamp(opaque, x, y, z, id, tint, mv); continue; }
+        if (FULL_CUBE[id]) { emitOpaqueCube(x, y, z, id, opaque, tint); continue; }
 
         const target = isLiquid(id) ? water : (isGlass(id) ? glass : (isTransparent(id) ? trans : opaque));
 
@@ -679,15 +741,14 @@ export function buildChunkGeometry(world, chunk, atlas, biomeTints) {
 }
 
 // AO для грани: у каждой вершины 3 соседа — side1, side2 и угол.
-function aoMatrix(get, x, y, z, n, signs) {
-  const out = [1, 1, 1, 1];
+function aoMatrix(get, x, y, z, n, signs, out = [1, 1, 1, 1]) {
   const bx = x + n[0], by = y + n[1], bz = z + n[2];
   for (let k = 0; k < 4; k++) {
     const s1 = signs[k][0], s2 = signs[k][1];
     let a, b2, c;
-    if (n[0] !== 0) { a = shades(get(bx, by + s1, bz)); b2 = shades(get(bx, by, bz + s2)); c = shades(get(bx, by + s1, bz + s2)); }
-    else if (n[1] !== 0) { a = shades(get(bx + s1, by, bz)); b2 = shades(get(bx, by, bz + s2)); c = shades(get(bx + s1, by, bz + s2)); }
-    else { a = shades(get(bx + s1, by, bz)); b2 = shades(get(bx, by + s2, bz)); c = shades(get(bx + s1, by + s2, bz)); }
+    if (n[0] !== 0) { a = SHADEABLE[get(bx, by + s1, bz)]; b2 = SHADEABLE[get(bx, by, bz + s2)]; c = SHADEABLE[get(bx, by + s1, bz + s2)]; }
+    else if (n[1] !== 0) { a = SHADEABLE[get(bx + s1, by, bz)]; b2 = SHADEABLE[get(bx, by, bz + s2)]; c = SHADEABLE[get(bx + s1, by, bz + s2)]; }
+    else { a = SHADEABLE[get(bx + s1, by, bz)]; b2 = SHADEABLE[get(bx, by + s2, bz)]; c = SHADEABLE[get(bx + s1, by + s2, bz)]; }
     const lvl = (a && b2) ? 0 : 3 - ((a ? 1 : 0) + (b2 ? 1 : 0) + (c ? 1 : 0));
     out[k] = AO_LEVEL[lvl];
   }

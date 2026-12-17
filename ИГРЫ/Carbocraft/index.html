@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Carbocraft</title>
+<title>Carbocraft V1.2.1 — Graphics &amp; Optimization Age!</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%237ec850'/%3E%3Crect x='2' y='2' width='5' height='5' fill='%238b6b43'/%3E%3Crect x='9' y='9' width='5' height='5' fill='%238d8d8d'/%3E%3C/svg%3E">
 <style>
   :root {
@@ -187,6 +187,34 @@
     width: 100%; padding: 7px 9px; border-radius: 7px; font-size: 13px;
     background: #222a35; color: var(--text); border: 1px solid var(--panel-border); cursor: pointer;
   }
+  /* Качество: пять состояний, у каждого своя всплывающая подсказка. */
+  .quality-switch { display: flex; flex-direction: column; gap: 4px; width: 100%; }
+  .quality-option-wrap { position: relative; }
+  .quality-option {
+    display: block; width: 100%; text-align: left; cursor: pointer;
+    padding: 6px 10px; border-radius: 7px; font: 600 12.5px/1.25 "Segoe UI", Roboto, system-ui, sans-serif;
+    color: #ced8e4; background: rgba(255,255,255,0.055);
+    border: 1px solid var(--panel-border); transition: background .12s, color .12s, border-color .12s;
+  }
+  .quality-option:hover { background: rgba(255,255,255,0.11); color: #fff; }
+  .quality-option:focus-visible { outline: 2px solid var(--green); outline-offset: 1px; }
+  .quality-option.active {
+    color: #eafbe0; background: linear-gradient(90deg, rgba(98,176,58,0.42), rgba(98,176,58,0.2));
+    border-color: #62b03a; box-shadow: inset 3px 0 0 var(--green);
+  }
+  .quality-tip {
+    position: absolute; z-index: 60; right: 0; top: calc(100% + 7px);
+    width: min(360px, 78vw); padding: 10px 12px; border-radius: 8px;
+    background: #0b1017; color: #e8f0f8; border: 1px solid #3f7a24;
+    box-shadow: 0 12px 30px rgba(0,0,0,0.6); font-size: 12px; line-height: 1.45;
+    text-align: left; white-space: normal; pointer-events: none;
+    opacity: 0; visibility: hidden; transform: translateY(-3px);
+    transition: opacity .12s, transform .12s, visibility .12s;
+  }
+  .quality-option-wrap:hover .quality-tip,
+  .quality-option-wrap:focus-within .quality-tip {
+    opacity: 1; visibility: visible; transform: translateY(0);
+  }
   .switch { position: relative; width: 46px; height: 25px; cursor: pointer; flex-shrink: 0; }
   .switch input { position: absolute; opacity: 0; width: 0; height: 0; }
   .switch .track {
@@ -199,6 +227,39 @@
   }
   .switch input:checked + .track { background: #3f7a24; border-color: #56a032; }
   .switch input:checked + .track + .knob { transform: translateX(21px); background: #eafbe0; }
+
+  /* ===== Миры ===== */
+  .worlds-panel { width: min(720px, 94vw); max-height: 88vh; display: flex; flex-direction: column; }
+  .worlds-body { overflow-y: auto; flex: 1; min-height: 190px; display: flex; flex-direction: column; gap: 10px; padding: 6px 2px 10px; }
+  .world-row {
+    display: flex; align-items: center; gap: 14px; padding: 13px 15px;
+    background: rgba(255,255,255,0.045); border: 1px solid var(--panel-border);
+    border-radius: 10px; transition: background .12s, border-color .12s;
+  }
+  .world-row:hover { background: rgba(255,255,255,0.075); border-color: rgba(255,255,255,0.24); }
+  .world-row.current { border-color: rgba(126,200,80,0.6); background: rgba(98,176,58,0.10); }
+  .world-info { flex: 1; min-width: 0; }
+  .world-name { font-size: 16px; font-weight: 700; color: #f4f8fc; line-height: 1.3; }
+  .world-meta { margin-top: 4px; font-size: 11.5px; color: var(--muted); line-height: 1.45; overflow-wrap: anywhere; }
+  .world-actions { display: flex; gap: 8px; flex-shrink: 0; }
+  .world-btn {
+    border: 1px solid var(--panel-border); border-radius: 7px; padding: 8px 12px;
+    font: 600 12.5px/1.2 "Segoe UI", Roboto, system-ui, sans-serif; color: var(--text);
+    background: rgba(255,255,255,0.07); cursor: pointer; transition: background .12s, transform .08s;
+  }
+  .world-btn:hover { background: rgba(255,255,255,0.14); }
+  .world-btn:active { transform: translateY(1px); }
+  .world-btn:focus-visible { outline: 2px solid var(--green); outline-offset: 1px; }
+  .world-btn.primary { color: #0c1a08; background: linear-gradient(#8ada5e, #62b03a); border-color: #3f7a24; }
+  .world-btn.primary:hover { filter: brightness(1.06); background: linear-gradient(#8ada5e, #62b03a); }
+  .world-btn.danger { color: #ffc0c0; }
+  .world-btn.danger:hover { background: rgba(170,55,55,0.35); border-color: #a33; color: #fff; }
+  .world-btn.danger.confirm { background: #8e2f3c; border-color: #d16a76; color: #fff; }
+  .world-empty {
+    text-align: center; color: var(--muted); font-size: 13.5px; line-height: 1.7;
+    padding: 34px 18px; border: 1px dashed var(--panel-border); border-radius: 10px;
+  }
+  .world-empty b { color: #eaf0f6; }
 
   /* ===== Об игре ===== */
   .about-body { overflow-y: auto; padding-right: 4px; flex: 1; min-height: 0; }
@@ -235,6 +296,9 @@
     .about-cards { grid-template-columns: 1fr; }
     .setrow { grid-template-columns: 1fr; gap: 6px; }
     .set-ctrl { width: 100%; }
+    .world-row { flex-wrap: wrap; }
+    .world-actions { width: 100%; }
+    .world-actions .world-btn { flex: 1; }
   }
 
   /* --- Инвентарь --- */
@@ -350,10 +414,26 @@
     <div class="mm-version" id="mm-version">загрузка…</div>
     <div class="mm-buttons">
       <div class="btn mm-btn mm-primary" id="mm-play">Играть</div>
+      <div class="btn mm-btn secondary" id="mm-worlds">Миры</div>
       <div class="btn mm-btn secondary" id="mm-settings">Настройки</div>
       <div class="btn mm-btn secondary" id="mm-about">Об игре</div>
     </div>
     <div class="mm-foot">Сгенерировано агентом DSH · DeepSeek V4.1 Flash. Бюджет от моего папы</div>
+  </div>
+</div>
+
+<!-- ===== МИРЫ ===== -->
+<div id="worlds" class="screen hidden">
+  <div class="panel worlds-panel">
+    <div class="mm-head">
+      <h2>Миры</h2>
+      <div class="mm-head-note">сохранённые миры · название = дата и время создания</div>
+    </div>
+    <div class="worlds-body" id="worlds-list"></div>
+    <div class="mm-actions">
+      <div class="btn small" id="worlds-new">Новый мир</div>
+      <div class="btn small primary" id="worlds-back">Назад</div>
+    </div>
   </div>
 </div>
 
@@ -378,7 +458,7 @@
   <div class="panel mm-panel wide">
     <div class="mm-head">
       <h2>Об игре</h2>
-      <div class="mm-head-note">Carbocraft</div>
+      <div class="mm-head-note">Carbocraft V1.2.1: Graphics &amp; Optimization Age!</div>
     </div>
     <div class="about-body">
       <p class="about-lead">
@@ -398,7 +478,8 @@
           <div class="ac-title">Движок</div>
           <div class="ac-text">
             Three.js (WebGL 2). Собственный мешер чанков с Ambient Occlusion,
-            HDR-конвейер со свечением и тени от солнца. Полные сутки ≈ 20 минут.
+            HDR-конвейер, тени от солнца, а на пресетах «Высокое» и «Ультра» —
+            SSAO, FXAA, улучшенные облака и вода. Полные сутки ≈ 20 минут.
           </div>
         </div>
         <div class="about-card">
@@ -422,7 +503,8 @@
           <li><b>Освещение</b> — солнце с картой теней, полусферный свет и цикл дня и ночи.</li>
           <li><b>Свет факелов</b> — точечный, тёплый: свет заливается по объёму (BFS) и угасает на 15 блоков, как в MC.</li>
           <li><b>Постобработка</b> — HDR, плёночная кривая, свечение источников, насыщенность и виньетка.</li>
-          <li><b>Сохранение</b> — правки блоков и настройки живут в localStorage браузера.</li>
+          <li><b>Качество</b> — пять пресетов от «Ужасного» до «Ультра»: меняют дальность, тени, разрешение и эффекты; после выбора параметры можно крутить вручную.</li>
+          <li><b>Сохранение</b> — каждый мир хранит свои правки блоков в localStorage; список миров с датами создания доступен в разделе «Миры».</li>
           <li><b>Вода</b> — клеточная симуляция с уровнями: растекается, падает, высыхает без источника.</li>
         </ul>
       </div>
@@ -460,7 +542,8 @@
     <div class="btn secondary" id="btn-save">Сохранить мир</div>
     <div class="btn secondary" id="btn-pause-settings">Настройки</div>
     <div class="btn secondary" id="btn-pause-about">Об игре</div>
-    <div class="btn secondary" id="btn-restart">Новый мир (стомп)</div>
+    <div class="btn secondary" id="btn-exit-main">Выйти в главное меню</div>
+    <div class="btn secondary" id="btn-restart">Новый мир</div>
   </div>
 </div>
 

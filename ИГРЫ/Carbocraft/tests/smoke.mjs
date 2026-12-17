@@ -181,6 +181,16 @@ const wg = new World(9); const cg = wg.ensureChunk(0, 0);
 for (let x = 0; x < 16; x++) for (let z = 0; z < 16; z++) for (let y = 40; y < 80; y++) wg.setBlock(x, y, z, B.AIR);
 wg.setBlock(8, 60, 8, B.GLOWSTONE); fillLight(wg, cg);
 check('светокамень светит так же далеко или дальше', lightAt(cg, 8, 60, 8) >= 15);
+// Факел вплотную к границе должен освещать и соседний чанк. Раньше цикл
+// «по соседям» перебирал их блоки, но координаты за границей отбрасывались.
+const wn = new World(9); const cn = wn.ensureChunk(0, 0), ce = wn.ensureChunk(1, 0);
+for (let x = 0; x < 16; x++) for (let z = 0; z < 16; z++) for (let y = 40; y < 80; y++) {
+  wn.setBlock(x, y, z, B.AIR); wn.setBlock(16 + x, y, z, B.AIR);
+}
+wn.setBlock(15, 60, 8, B.TORCH); fillLight(wn, ce);
+check('свет факела у границы переходит в соседний чанк',
+  lightAt(ce, 0, 60, 8) >= 10 && lightAt(ce, 0, 60, 8) > lightAt(ce, 2, 60, 8),
+  `(0,60,8)=${lightAt(ce, 0, 60, 8)}, (2,60,8)=${lightAt(ce, 2, 60, 8)}`);
 
 // ---------- Мешер ----------
 section('Мешер');

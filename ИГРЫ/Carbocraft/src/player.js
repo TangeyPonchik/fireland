@@ -1,7 +1,7 @@
 // Игрок: плавное управление в духе Minecraft — инерция, ускорение, приседание.
 
 import * as THREE from 'three';
-import { isSolid, B, isClimbable, collisionBoxes } from './blocks.js';
+import { isSolid, B, isClimbable, collisionBoxes, shapeOf } from './blocks.js';
 import { HEIGHT } from './world.js';
 
 const WATER_ID = B.WATER;
@@ -82,6 +82,11 @@ export class Player {
     this._lastWTime = 0;
     this._eyeH = EYE_NORMAL;
     this._bob = 0;
+    // Переиспользуемые векторы: луч/камера/коллизии вызываются каждый кадр,
+    // поэтому не создаём по несколько Vector3/Euler на кадр.
+    this._eye = new THREE.Vector3();
+    this._lookDir = new THREE.Vector3();
+    this._lookEuler = new THREE.Euler(0, 0, 0, 'YXZ');
   }
 
   attach(dom) {
@@ -246,13 +251,16 @@ export class Player {
     return this._eyeH;
   }
 
-  eyePosition() { return new THREE.Vector3(this.pos.x, this.pos.y + this.eyeHeight(), this.pos.z); }
+  eyePosition() {
+    this.eyeHeight();
+    return this._eye.set(this.pos.x, this.pos.y + this._eyeH, this.pos.z);
+  }
 
   // То же, но без мутации сглаживания глаза: луч из камеры (raycast) каждый
   // кадр вызывал eyeHeight(), который приближал _eyeH к цели — от этого глаз
   // «полз» быстрее, когда луч частый. Теперь сглаживание живёт только в
   // applyToCamera, а луч берёт текущее значение как есть.
-  eyePositionSteady() { return new THREE.Vector3(this.pos.x, this.pos.y + this._eyeH, this.pos.z); }
+  eyePositionSteady() { return this._eye.set(this.pos.x, this.pos.y + this._eyeH, this.pos.z); }
 
   applyToCamera(dt) {
     const eye = this.eyePosition();
@@ -274,7 +282,8 @@ export class Player {
   }
 
   lookDirection() {
-    return new THREE.Vector3(0, 0, -1).applyEuler(new THREE.Euler(this.pitch, this.yaw, 0, 'YXZ')).normalize();
+    this._lookEuler.set(this.pitch, this.yaw, 0, 'YXZ');
+    return this._lookDir.set(0, 0, -1).applyEuler(this._lookEuler).normalize();
   }
 
   collides(px, py, pz) {
@@ -307,6 +316,15 @@ export class Player {
           if (y >= HEIGHT) continue;
           const id = w.blockAt(x, y, z);
           if (id === B.AIR || !isSolid(id)) continue;
+          // Полные кубы — подавляющее большинство твёрдых блоков. Раньше для
+          // каждого из них создавался массив коробок и замыкание neighbor;
+          // прямой AABB даёт тот же результат без аллокаций.
+          if (shapeOf(id) === 'cube') {
+            if (px + WIDTH / 2 > x + EPS_DOOR_AABB && px - WIDTH / 2 < x + 1 - EPS_DOOR_AABB &&
+                py + h > y + EPS_DOOR_AABB && py < y + 1 - EPS_DOOR_AABB &&
+                pz + WIDTH / 2 > z + EPS_DOOR_AABB && pz - WIDTH / 2 < z + 1 - EPS_DOOR_AABB) return true;
+            continue;
+          }
           // Форма блока — не обязательно полный куб: проверяем настоящие
           // коробки (плита/ступени/кровать/дверь/панель/забор/фонарь/факел).
           // Раньше любой solid-блок считался кубом — из-за этого неполные
