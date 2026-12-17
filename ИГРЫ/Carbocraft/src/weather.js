@@ -22,6 +22,9 @@ export function morningFogAt(timeOfDay) {
 export function resolveWeatherKind(scheduled, biome) {
   if (scheduled !== 'rain' && scheduled !== 'snow' && scheduled !== 'thunder') return 'clear';
   if (biome === 'snow') return 'snow';
+  // Над вулканическими равнинами не бывает дождя и грозы: жаркий пепельный
+  // воздух остаётся ясным, даже если в расписании стоит дождь.
+  if (biome === 'volcanic') return 'clear';
   return scheduled;
 }
 

@@ -2,7 +2,7 @@
 // правки автоматически попадают в список версий (до 10 автоснимков).
 // Ручные версии, созданные кнопкой «Сохранить версию», не вытесняются.
 
-import { storage as defaultStorage } from './storage.js?v=1222a';
+import { storage as defaultStorage } from './storage.js?v=1300e';
 
 export const VERSIONS_PREFIX = 'carbocraft3:versions:';
 export const EDITS_PREFIX = 'carbocraft2:edits:';

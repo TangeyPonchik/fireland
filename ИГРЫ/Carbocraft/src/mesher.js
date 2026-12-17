@@ -1,10 +1,10 @@
 import * as THREE from 'three';
-import { CHUNK, HEIGHT } from './world.js?v=1222a';
+import { CHUNK, HEIGHT } from './world.js?v=1300e';
 import {
   B, BLOCKS, isLiquid, isPlant, isTransparent, isGlass, tileFor, shades, lightOf,
   shapeOf, occludes, isDoor, isDoorTop, doorHitAbox, shapeBoxes, collisionBoxes,
   DIRS_WALL,
-} from './blocks.js?v=1222a';
+} from './blocks.js?v=1300e';
 
 // Грани куба. n — нормаль, face — имя тайла (top/side/bottom), corners — 4 угла
 // в порядке обхода против часовой стрелки при взгляде снаружи, shade —
@@ -115,7 +115,7 @@ export function buildChunkGeometry(world, chunk, atlas, biomeTints) {
     return !!world.getChunk(cx, cz);
   };
 
-  const biomeName = ['beach', 'plains', 'forest', 'desert', 'snow', 'mountains'];
+  const biomeName = ['beach', 'plains', 'forest', 'desert', 'snow', 'mountains', 'ice_caves', 'jungle', 'volcanic'];
   const tintOf = (lx, lz, kind) => {
     const idx = (lz * CHUNK + lx);
     const bname = biomeName[chunk.biome ? chunk.biome[idx] : 1] || 'plains';

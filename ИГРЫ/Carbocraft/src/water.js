@@ -11,9 +11,9 @@
 // Свет: BFS-заливка от источников (факел 14, светокамень 15) в Uint8Array чанка.
 // Мешер берёт свет через светлый шейдинг граней — рядом с факелом светлее.
 
-import { B, BLOCKS, isLiquid, isPlant, lightOf, isOpenForWater, lightPasses } from './blocks.js?v=1222a';
+import { B, BLOCKS, isLiquid, isPlant, lightOf, isOpenForWater, lightPasses } from './blocks.js?v=1300e';
 // isOpenForWater — единая точка «что вода может залить».
-import { CHUNK, HEIGHT } from './world.js?v=1222a';
+import { CHUNK, HEIGHT } from './world.js?v=1300e';
 
 export const MAX_LEVEL = 8;
 // Радиус симуляции в блоках от игрока: дальше вода «замораживается».

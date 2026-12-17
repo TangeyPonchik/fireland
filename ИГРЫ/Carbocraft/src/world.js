@@ -1,7 +1,7 @@
-import { Noise, BIOMES, biomeAt } from './noise.js?v=1222a';
-import { B, BLOCKS } from './blocks.js?v=1222a';
-import { storage } from './storage.js?v=1222a';
-import { captureVersionBeforeSave, EDITS_PREFIX, META_PREFIX } from './versions.js?v=1222a';
+import { Noise, BIOMES, biomeAt } from './noise.js?v=1300e';
+import { B, BLOCKS } from './blocks.js?v=1300e';
+import { storage } from './storage.js?v=1300e';
+import { captureVersionBeforeSave, EDITS_PREFIX, META_PREFIX } from './versions.js?v=1300e';
 
 export const CHUNK = 16;
 export const HEIGHT = 96;
@@ -24,6 +24,10 @@ export class World {
     this.onEdit = null;
     // Сколько правок отбраковано при загрузке (битые/вне диапазона)
     this.droppedEdits = 0;
+    // Последние записанные JSON правок/метаданных: автосохранение раз в 5 с
+    // не должно перезаписывать то же самое и плодить пустые снимки версий.
+    this._lastSavedEdits = null;
+    this._lastSavedMeta = null;
   }
 
   static key(cx, cz) { return `${cx},${cz}`; }
@@ -47,17 +51,29 @@ export class World {
       for (const [p, mv] of m) o[p] = mv & 7;
       metaOut[k] = o;
     }
+    let editsJson, metaJson;
+    try {
+      editsJson = JSON.stringify(out);
+      metaJson = Object.keys(metaOut).length ? JSON.stringify(metaOut) : null;
+    } catch (e) {
+      console.warn('Не удалось сохранить мир:', e);
+      return false;
+    }
+    // Ничего не изменилось с прошлой записи — не трогаем хранилище и версии.
+    if (editsJson === this._lastSavedEdits && metaJson === this._lastSavedMeta) return true;
     try {
       // Автоснимок предыдущей версии — строго до перезаписи ключей мира.
       try { captureVersionBeforeSave(this.storageId); } catch { /* снимок не должен мешать сохранению */ }
       // storage.setItem в режиме IndexedDB только ставит запись в очередь на
       // фоне; долговечность подтверждает storage.flush() (см. main.js).
-      storage.setItem(`${EDITS_PREFIX}${this.storageId}`, JSON.stringify(out));
-      if (Object.keys(metaOut).length) {
-        storage.setItem(`${META_PREFIX}${this.storageId}`, JSON.stringify(metaOut));
+      storage.setItem(`${EDITS_PREFIX}${this.storageId}`, editsJson);
+      if (metaJson) {
+        storage.setItem(`${META_PREFIX}${this.storageId}`, metaJson);
       } else {
         storage.removeItem(`${META_PREFIX}${this.storageId}`);
       }
+      this._lastSavedEdits = editsJson;
+      this._lastSavedMeta = metaJson;
       return true;
     } catch (e) {
       // Ошибка записи (нет доступа к хранилищу/переполнение) — сообщаем честно.
@@ -72,6 +88,8 @@ export class World {
     this.metaEdits.clear();
     try {
       const raw = storage.getItem(`${EDITS_PREFIX}${this.storageId}`);
+      this._lastSavedEdits = raw || null;
+      this._lastSavedMeta = null;
       if (!raw) return 0;
       const out = JSON.parse(raw);
       if (!out || typeof out !== 'object') return 0;
@@ -91,6 +109,7 @@ export class World {
       }
       try {
         const mraw = storage.getItem(`${META_PREFIX}${this.storageId}`);
+        this._lastSavedMeta = mraw || null;
         const mout = mraw ? JSON.parse(mraw) : null;
         if (mout && typeof mout === 'object') {
           for (const k of Object.keys(mout)) {
@@ -137,6 +156,13 @@ export class World {
     const cheese = a > 0.64 && b > 0.42;
     const worm = Math.abs(a - 0.5) < 0.045 && y < 48;
     return cheese || worm;
+  }
+
+  // «Ледяной пояс» подземелий: отдельный 3D-шум, не зависящий от формы
+  // пещер. В холодных биомах там, где значение выше порога, камень
+  // превращается в лёд — получаются ледяные гроты с обычными проходами.
+  iceZoneAt(x, y, z) {
+    return this.noise.fbm3(x * 0.017 + 311, y * 0.06 - 173, z * 0.017 + 577, 2, 2, 0.5);
   }
 
   // ---- Блоки ----
@@ -350,7 +376,7 @@ export class World {
     const ox = c.cx * CHUNK, oz = c.cz * CHUNK;
     c.biome = new Uint8Array(CHUNK * CHUNK);
     c.heights = new Int16Array(CHUNK * CHUNK);
-    const BIOME_IDS = { beach: 0, plains: 1, forest: 2, desert: 3, snow: 4, mountains: 5 };
+    const BIOME_IDS = { beach: 0, plains: 1, forest: 2, desert: 3, snow: 4, mountains: 5, ice_caves: 6, jungle: 7, volcanic: 8 };
 
     for (let lz = 0; lz < CHUNK; lz++) {
       for (let lx = 0; lx < CHUNK; lx++) {
@@ -370,9 +396,15 @@ export class World {
             else if (biome === 'beach') id = B.SAND; // пляж всегда песчаный, и под водой тоже
             else if (biome === 'snow') id = B.SNOW;
             else if (biome === 'mountains') id = h > 70 ? B.SNOW : (h > 60 ? B.STONE : B.GRASS);
+            else if (biome === 'volcanic') {
+              // Базальтовая равнина с пепельными пятнами и редкими выходами магмы.
+              const vr = this.noise.hash2(wx * 13 + 5, wz * 19 + 7);
+              id = vr < 0.18 ? B.ASH : (vr > 0.993 ? B.MAGMA : B.BASALT);
+            }
             else id = B.GRASS;
           } else if (y > h - 3) {
-            id = (biome === 'desert' || biome === 'beach') ? B.SAND : B.DIRT;
+            id = (biome === 'desert' || biome === 'beach') ? B.SAND
+              : biome === 'volcanic' ? B.BASALT : B.DIRT;
           } else if (y > h - 6 && this.noise.value3(wx * 0.1, y * 0.1, wz * 0.1) > 0.82) {
             id = B.GRAVEL;
           }
@@ -386,6 +418,14 @@ export class World {
             if (ore) id = ore;
           }
           if (id !== B.BEDROCK && this.isCave(wx, y, wz, h)) id = B.AIR;
+          // Ледяные пещеры: под снежными землями часть подземелья в «ледяном
+          // поясе» становится льдом. Пещерные полости (AIR) остаются
+          // проходимыми, поэтому по ледяным гротам можно ходить.
+          if (id !== B.AIR && id !== B.BEDROCK && biome === 'snow' && y >= 6 && y <= h - 5
+              && this.iceZoneAt(wx, y, wz) > 0.56) {
+            const ir = this.noise.hash3(wx * 7 + 2, y * 11 + 5, wz * 5 + 9);
+            id = ir < 0.42 ? B.ICE : (ir < 0.80 ? B.PACKED_ICE : B.BLUE_ICE);
+          }
           c.setLocal(lx, y, lz, id);
         }
 
@@ -413,7 +453,38 @@ export class World {
             c.setLocal(lx, h + 1, lz, B.SNOW);
           } else if (biome === 'desert' && r < 0.02) {
             c.setLocal(lx, h + 1, lz, B.TALL_GRASS);
+          } else if (biome === 'jungle') {
+            // Джунгли: густая трава, папоротники, редкие цветы и бамбук.
+            if (r < 0.52) c.setLocal(lx, h + 1, lz, B.TALL_GRASS);
+            else if (r < 0.68) c.setLocal(lx, h + 1, lz, B.FERN);
+            else if (r < 0.705) c.setLocal(lx, h + 1, lz, B.FLOWER_RED);
+            else if (r < 0.73) c.setLocal(lx, h + 1, lz, B.FLOWER_YELLOW);
+            else if (r < 0.75) {
+              // Бамбук растёт столбиком 2–4 блока (подряд, без опоры сверху).
+              const bh = 2 + Math.floor(this.noise.hash2(wx + 3, wz + 5) * 3);
+              for (let k = 1; k <= bh; k++) c.setLocal(lx, h + k, lz, B.BAMBOO);
+            }
           }
+        }
+      }
+    }
+
+    // Украшения ледяных пещер: ледяные шипы и светящиеся кристаллы на льду.
+    for (let lz = 0; lz < CHUNK; lz++) {
+      for (let lx = 0; lx < CHUNK; lx++) {
+        const bi = lz * CHUNK + lx;
+        if (c.biome[bi] !== BIOME_IDS.snow) continue;
+        const wx = ox + lx, wz = oz + lz;
+        const h = c.heights[bi];
+        for (let y = 6; y <= h - 5; y++) {
+          if (c.getLocal(lx, y, lz) !== B.AIR) continue;
+          const below = c.getLocal(lx, y - 1, lz);
+          if (below !== B.ICE && below !== B.PACKED_ICE && below !== B.BLUE_ICE) continue;
+          if (c.getLocal(lx, y + 1, lz) !== B.AIR) continue;
+          if (this.iceZoneAt(wx, y, wz) <= 0.56) continue;
+          const dr = this.noise.hash3(wx * 3 + 11, y * 17 + 3, wz * 7 + 5);
+          if (dr < 0.045) c.setLocal(lx, y, lz, B.ICE_SPIKES);
+          else if (dr < 0.050) c.setLocal(lx, y, lz, B.CRYSTAL);
         }
       }
     }
@@ -443,12 +514,51 @@ export class World {
         if (h <= WATER_LEVEL + 1) continue;
         if (this.isCave(wx, h, wz, h)) continue;
         const biome = biomeAt(wx, wz, this.noise, h, WATER_LEVEL);
-        // В снежном биоме хвойных нет — иначе «снежный лес» из зелёных дубов.
-        // Пустошь с редкими деревьями все равно лучше, чем пустая белая равнина.
-        const threshold = biome === 'forest' ? 0.95 : (biome === 'plains' ? 0.986 :
-          (biome === 'snow' ? 0.995 : 0.9995));
+        // Джунгли: выше и гуще обычных дубов. Вулканические равнины —
+        // редкие обугленные стволы без листвы. Снег и пустошь — как прежде.
+        const threshold = biome === 'jungle' ? 0.94
+          : biome === 'forest' ? 0.95
+            : biome === 'plains' ? 0.986
+              : biome === 'snow' ? 0.995
+                : biome === 'volcanic' ? 0.9975 : 0.9995;
         if (r < threshold) continue;
 
+        if (biome === 'volcanic') {
+          const trunkH = 3 + Math.floor(this.noise.hash2(wx + 9, wz + 4) * 3);
+          for (let i = 1; i <= trunkH; i++) this.setTreeBlock(c, lx, h + i, lz, B.CHARRED_LOG);
+          continue;
+        }
+
+        if (biome === 'jungle') {
+          const trunkH = 7 + Math.floor(this.noise.hash2(wx + 5, wz + 11) * 4);
+          for (let i = 1; i <= trunkH; i++) this.setTreeBlock(c, lx, h + i, lz, B.JUNGLE_LOG);
+          const top = h + trunkH;
+          // Пышная многоярусная крона с «рваными» углами.
+          const layers = [[-2, 2], [-1, 3], [0, 3], [1, 2], [2, 1], [3, 0]];
+          for (const [dy, rad] of layers) {
+            for (let dx = -rad; dx <= rad; dx++) {
+              for (let dz = -rad; dz <= rad; dz++) {
+                if (dx === 0 && dz === 0 && dy <= 1) continue;
+                if (rad > 0 && Math.abs(dx) === rad && Math.abs(dz) === rad
+                    && this.noise.hash2(wx + dx * 3, wz + dz * 3) > 0.4) continue;
+                this.setTreeBlock(c, lx + dx, top + dy, lz + dz, B.JUNGLE_LEAVES);
+              }
+            }
+          }
+          // Лианы свисают с боков ствола. meta — сторона стены, к которой
+          // крепится лиана (та же схема, что у лестниц).
+          const sides = [[1, 0, 0, 13], [-1, 0, 2, 29], [0, 1, 1, 41], [0, -1, 3, 53]];
+          for (const [dx, dz, mv, salt] of sides) {
+            for (let i = 1; i < trunkH; i++) {
+              const hv = this.noise.hash2(wx * 7 + i * 13 + salt, wz * 5 + salt);
+              if (hv > 0.24) continue;
+              this.setTreeBlock(c, lx + dx, h + i, lz + dz, B.VINE, mv);
+            }
+          }
+          continue;
+        }
+
+        // Обычное дерево (дуб): ствол 5–7 блоков и шапка из листвы.
         const trunkH = 5 + Math.floor(this.noise.hash2(wx + 5, wz + 11) * 3);
         for (let i = 1; i <= trunkH; i++) this.setTreeBlock(c, lx, h + i, lz, B.WOOD);
         const top = h + trunkH;
@@ -596,12 +706,15 @@ export class World {
     }
   }
 
-  setTreeBlock(c, lx, y, lz, id) {
+  setTreeBlock(c, lx, y, lz, id, mv = 0) {
     if (lx < 0 || lx >= CHUNK || lz < 0 || lz >= CHUNK) return;
     if (y < 0 || y >= HEIGHT) return;
     const cur = c.getLocal(lx, y, lz);
-    if (cur === B.AIR || cur === B.LEAVES || cur === B.TALL_GRASS || cur === B.WATER) {
+    if (cur === B.AIR || cur === B.LEAVES || cur === B.JUNGLE_LEAVES || cur === B.TALL_GRASS
+        || cur === B.FERN || cur === B.BAMBOO || cur === B.FLOWER_RED || cur === B.FLOWER_YELLOW
+        || cur === B.WATER) {
       c.setLocal(lx, y, lz, id);
+      if (mv) c.meta[c.index(lx, y, lz)] = mv & 7;
     }
   }
 }

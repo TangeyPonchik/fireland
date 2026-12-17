@@ -25,12 +25,12 @@ const check = (name, cond, extra = '') => {
 // Элементы index.html, которые реально трогает код.
 const IDS = [
   'crosshair', 'stats', 'lock-hint', 'hotbar-wrap', 'item-name', 'hotbar',
-  'mainmenu', 'mm-play', 'mm-worlds', 'mm-settings', 'mm-about', 'mm-version',
+  'mainmenu', 'mm-play', 'mm-settings', 'mm-about', 'mm-version',
   'worlds', 'worlds-list', 'worlds-new', 'worlds-back',
   'worlds-trash', 'trash-panel', 'trash-list', 'versions', 'versions-list', 'versions-back', 'versions-world-name',
   'settings', 'settings-tabs', 'settings-body', 'st-back', 'st-reset',
-  'about', 'about-back', 'about-seed', 'about-stats',
-  'pause', 'btn-resume', 'btn-save', 'btn-photo', 'btn-pause-settings', 'btn-pause-about', 'btn-exit-main', 'btn-restart',
+  'about', 'about-back', 'about-tutorial', 'about-seed', 'about-stats',
+  'pause', 'btn-resume', 'btn-photo', 'btn-pause-settings', 'btn-pause-about', 'btn-exit-main', 'btn-restart',
   'inventory', 'inv-grid', 'loading', 'ld-msg', 'ld-bar', 'ld-pct', 'err',
   'build-toolbar', 'tool-hint', 'btn-undo', 'btn-redo', 'btn-fill', 'btn-brush', 'btn-region',
   'btn-symmetry', 'btn-copy', 'btn-paste', 'photo-bar', 'photo-controls', 'photo-hint',
@@ -236,14 +236,14 @@ try {
   byId.get('worlds-back').dispatch('click');
   check('«Назад» из миров возвращает главное меню', !byId.get('mainmenu').classNames.has('hidden') && byId.get('worlds').classNames.has('hidden'));
 
-  byId.get('mm-worlds').dispatch('click');
+  byId.get('mm-play').dispatch('click');
   byId.get('worlds-new').dispatch('click');
   const created = cfg.worlds[0];
   check('«Новый мир» создаёт запись с названием-датой и временем',
     cfg.worlds.length === 1 && !!created
     && /^\d{2}\.\d{2}\.\d{4} · \d{2}:\d{2}:\d{2}/.test(created.name)
     && locationStub.href.includes('?world=' + created.id) && locationStub.href.includes('play=1'));
-  byId.get('mm-worlds').dispatch('click');
+  byId.get('mm-play').dispatch('click');
   const row = byId.get('worlds-list').children[0];
   check('список миров показывает название созданного мира',
     !!row && row.children[0] && row.children[0].children[0].textContent === created.name);

@@ -103,6 +103,27 @@ export const B = {
   // Верхняя половина кровати (изголовье): кровать занимает ДВЕ клетки вдоль
   // поворота. В инвентаре её нет — ставится только вместе с BED.
   BED_TOP: 57,
+
+  // --- v1.3: блоки новых биомов ---
+  // Ледяные пещеры
+  ICE_SPIKES: 58,
+  PACKED_ICE: 59,
+  BLUE_ICE: 60,
+  ICE_BRICKS: 61,
+  CRYSTAL: 62,
+  // Джунгли
+  JUNGLE_LOG: 63,
+  JUNGLE_PLANKS: 64,
+  JUNGLE_LEAVES: 65,
+  VINE: 66,
+  BAMBOO: 67,
+  FERN: 68,
+  // Вулканические равнины
+  BASALT: 69,
+  ASH: 70,
+  MAGMA: 71,
+  VOLCANIC_BRICKS: 72,
+  CHARRED_LOG: 73,
 };
 
 // id -> группа в инвентаре (вкладки). Внутри группы порядок = PLACEABLE.
@@ -210,6 +231,30 @@ export const BLOCKS = {
   // на двух клетках читается одна кровать, а не две разные картинки.
   [B.BED]:          { name: 'кровать', tiles: { all: 'bed' }, solid: true, opaque: true, shape: 'bed', thin: true, hardness: 0.4 },
   [B.BED_TOP]:      { name: 'изголовье кровати', tiles: { all: 'bed' }, solid: true, opaque: true, shape: 'bed_top', thin: true, hardness: 0.4 },
+
+  // --- v1.3: биомы ---
+  // Ледяные пещеры: шипы — как трава (скрещённые квады), плотный и синий
+  // лёд — плотные «стеклянные» кубы, кристалл — источник света.
+  [B.ICE_SPIKES]:   { name: 'ледяные шипы', tiles: { all: 'ice_spikes' }, solid: false, opaque: false, plant: true, shape: 'cross', transparent: true, hardness: 0.1 },
+  [B.PACKED_ICE]:   C('плотный лёд', 'packed_ice', { opaque: false, occluder: true, transparent: true, glass: true, hardness: 0.5 }),
+  [B.BLUE_ICE]:     C('синий лёд', 'blue_ice', { opaque: false, occluder: true, transparent: true, glass: true, hardness: 0.6 }),
+  [B.ICE_BRICKS]:   C('ледяной кирпич', 'ice_bricks', { hardness: 1.2 }),
+  [B.CRYSTAL]:      C('светящийся кристалл', 'crystal', { light: 12, emissive: true, hardness: 0.9 }),
+  // Джунгли: своё дерево, лиана лазает как лестница (shape 'ladder'),
+  // бамбук и папоротник — декоративные растения со скрещёнными квадами.
+  [B.JUNGLE_LOG]:   T('бревно джунглей', { top: 'jungle_log_top', side: 'jungle_log_side', bottom: 'jungle_log_top' }, { hardness: 1.2 }),
+  [B.JUNGLE_PLANKS]: C('доски джунглей', 'jungle_planks', { hardness: 0.9 }),
+  [B.JUNGLE_LEAVES]: C('листва джунглей', 'jungle_leaves', { opacity: 1, tint: 'leaves', hardness: 0.2, occluder: true, transparent: true }),
+  [B.VINE]:         { name: 'лианы', tiles: { all: 'vines' }, solid: false, opaque: false, transparent: true, shape: 'ladder', hardness: 0.3, thin: true, climb: true },
+  [B.BAMBOO]:       { name: 'бамбук', tiles: { all: 'bamboo' }, solid: false, opaque: false, plant: true, shape: 'cross', transparent: true, tint: 'grass', hardness: 0.2 },
+  [B.FERN]:         { name: 'папоротник', tiles: { all: 'fern' }, solid: false, opaque: false, plant: true, shape: 'cross', transparent: true, tint: 'grass', hardness: 0.05 },
+  // Вулканические равнины: магма светится, но остаётся твёрдым блоком
+  // (жидкой лавы в этом обновлении нет — отдельная симуляция не нужна).
+  [B.BASALT]:       C('базальт', 'basalt', { hardness: 2 }),
+  [B.ASH]:          C('вулканический пепел', 'ash', { hardness: 0.5 }),
+  [B.MAGMA]:        C('магма', 'magma', { light: 11, emissive: true, hardness: 1.2 }),
+  [B.VOLCANIC_BRICKS]: C('вулканический кирпич', 'volcanic_bricks', { hardness: 1.8 }),
+  [B.CHARRED_LOG]:  T('обугленное бревно', { top: 'charred_log', side: 'charred_log', bottom: 'charred_log' }, { hardness: 1 }),
 };
 
 // Что вода может залить: воздух и растения (в них вода «стоит» и топит ростки).
@@ -495,12 +540,17 @@ export function iconTile(id) {
 export function groupOf(id) {
   if (id === B.GRASS || id === B.DIRT || id === B.SAND || id === B.GRAVEL || id === B.CLAY ||
       id === B.SNOW || id === B.TALL_GRASS || id === B.FLOWER_RED || id === B.FLOWER_YELLOW ||
-      id === B.PATH || id === B.LEAVES || id === B.SANDSTONE) return 'nature';
+      id === B.PATH || id === B.LEAVES || id === B.SANDSTONE || id === B.ICE_SPIKES ||
+      id === B.JUNGLE_LEAVES || id === B.VINE || id === B.BAMBOO || id === B.FERN ||
+      id === B.ASH) return 'nature';
   if (id === B.WOOD || id === B.WOOD_TOP || id === B.PLANKS || id === B.DARK_PLANKS || id === B.LOG_COLUMN ||
       id === B.FENCE_OAK || id === B.LADDER || id === B.STAIRS_PLANKS ||
-      id === B.DOOR_OAK || id === B.DOOR_DARK || id === B.BED) return 'wood';
-  if (id === B.GLASS || id === B.ICE || id === B.PANE_GLASS || id === B.GLASS_FRAME) return 'glass';
-  if (id === B.TORCH || id === B.GLOWSTONE || id === B.LAMP || id === B.FURNACE || id === B.WATER || id === B.GRATE) return 'light';
+      id === B.DOOR_OAK || id === B.DOOR_DARK || id === B.BED ||
+      id === B.JUNGLE_LOG || id === B.JUNGLE_PLANKS || id === B.CHARRED_LOG) return 'wood';
+  if (id === B.GLASS || id === B.ICE || id === B.PANE_GLASS || id === B.GLASS_FRAME ||
+      id === B.PACKED_ICE || id === B.BLUE_ICE || id === B.ICE_BRICKS) return 'glass';
+  if (id === B.TORCH || id === B.GLOWSTONE || id === B.LAMP || id === B.FURNACE || id === B.WATER ||
+      id === B.GRATE || id === B.CRYSTAL || id === B.MAGMA) return 'light';
   if (id === B.STAIRS_COBBLE || id === B.STAIRS_STONE_BRICK || id === B.SLAB_STONE || id === B.SLAB_SANDSTONE || id === B.BRICKS) return 'decor';
   return 'stone';
 }

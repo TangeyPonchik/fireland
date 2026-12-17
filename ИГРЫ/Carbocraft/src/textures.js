@@ -882,6 +882,280 @@ function tileLogSide(seed) {
   return img;
 }
 
+// --- v1.3: текстуры новых биомов (16×16, генерируются кодом) ---
+
+// Плотный лёд: светлее обычного, почти непрозрачный, с прожилками.
+function tilePackedIce(seed) {
+  const img = new ImageData(TILE, TILE);
+  const r = rng(seed);
+  for (let y = 0; y < TILE; y++) {
+    for (let x = 0; x < TILE; x++) {
+      let v = 1 + (r() - 0.5) * 0.1;
+      if ((x * 5 + y * 3) % 19 === 0) v *= 1.12;
+      if ((x * 3 + y * 7) % 23 === 0) v *= 0.9;
+      put(img, x, y, shade(0x9fd6ee, v), 232);
+    }
+  }
+  return img;
+}
+
+// Синий лёд: глубокий голубой с диагональными трещинами.
+function tileBlueIce(seed) {
+  const img = new ImageData(TILE, TILE);
+  const r = rng(seed);
+  for (let y = 0; y < TILE; y++) {
+    for (let x = 0; x < TILE; x++) {
+      let v = 1 + (r() - 0.5) * 0.08;
+      if ((x + y * 2) % 11 === 0) v *= 1.22;
+      if ((x * 2 + y) % 17 === 0) v *= 0.85;
+      put(img, x, y, shade(0x4f9fe0, v), 232);
+    }
+  }
+  return img;
+}
+
+// Ледяной кирпич: кладка из голубых блоков со светлой расшивкой.
+function tileIceBricks(seed) {
+  const img = new ImageData(TILE, TILE);
+  const r = rng(seed);
+  for (let y = 0; y < TILE; y++) {
+    for (let x = 0; x < TILE; x++) {
+      const row = Math.floor(y / 4);
+      const off = (row % 2) * 8;
+      let v = 1 + (r() - 0.5) * 0.1;
+      let hex = shade(0x8fd0ea, v);
+      if (y % 4 === 0 || (x + off) % 8 === 0) hex = shade(0xd8f2ff, 0.95);
+      put(img, x, y, hex);
+    }
+  }
+  return img;
+}
+
+// Ледяные шипы: прозрачный фон и несколько острых кристаллических пиков.
+function tileIceSpikes(seed) {
+  const img = new ImageData(TILE, TILE);
+  const r = rng(seed);
+  for (let y = 0; y < TILE; y++) for (let x = 0; x < TILE; x++) put(img, x, y, 0, 0);
+  const spikes = [[2, 7, 0xa8e6ff], [5, 11, 0xcff2ff], [8, 6, 0x8fd8f4], [10, 12, 0xe3f8ff], [13, 8, 0xa8e6ff]];
+  for (const [sx, hh, col] of spikes) {
+    for (let k = 0; k < hh; k++) {
+      const yy = TILE - 1 - k;
+      put(img, sx, yy, shade(col, 0.85 + r() * 0.3), 255);
+      if (k < hh * 0.55 && sx + 1 < TILE) put(img, sx + 1, yy, shade(col, 0.72 + r() * 0.2), 255);
+    }
+  }
+  return img;
+}
+
+// Светящийся кристалл: тёмная оправа и яркая грань в центре.
+function tileCrystal(seed) {
+  const img = new ImageData(TILE, TILE);
+  const r = rng(seed);
+  for (let y = 0; y < TILE; y++) {
+    for (let x = 0; x < TILE; x++) {
+      const d = Math.abs(x - 7.5) + Math.abs(y - 7.5);
+      let hex = shade(0x5fc8f0, 0.72 + r() * 0.22);
+      if (d < 4) hex = shade(0xc9f6ff, 0.9 + r() * 0.22);
+      if ((x - y) % 5 === 0 && d < 7) hex = shade(0xffffff, 0.96);
+      if (x === 0 || y === 0 || x === TILE - 1 || y === TILE - 1) hex = shade(0x2a5f86, 1);
+      put(img, x, y, hex);
+    }
+  }
+  return img;
+}
+
+// Бревно джунглей: тёмная зелёно-коричневая кора с вертикальными полосами.
+function tileJungleLogSide(seed) {
+  const img = new ImageData(TILE, TILE);
+  const r = rng(seed);
+  for (let y = 0; y < TILE; y++) {
+    for (let x = 0; x < TILE; x++) {
+      let v = 1 + (r() - 0.5) * 0.12;
+      if ((x * 11 + Math.floor(y / 5)) % 7 === 0) v *= 0.8;
+      if (x % 5 === 0) v *= 0.9;
+      put(img, x, y, shade(0x5b6f36, v));
+    }
+  }
+  return img;
+}
+
+// Срез бревна джунглей: годовые кольца тёплого оливкового оттенка.
+function tileJungleLogTop(seed) {
+  const img = new ImageData(TILE, TILE);
+  const r = rng(seed);
+  const cx = 7.5, cy = 7.5;
+  for (let y = 0; y < TILE; y++) {
+    for (let x = 0; x < TILE; x++) {
+      const d = Math.hypot(x - cx, y - cy);
+      const ring = Math.sin(d * 1.9) * 0.12 + 1;
+      put(img, x, y, shade(0x8f8a52, ring + (r() - 0.5) * 0.08));
+    }
+  }
+  return img;
+}
+
+// Доски джунглей: тёплое красновато-коричневое дерево.
+function tileJunglePlanks(seed) {
+  const img = new ImageData(TILE, TILE);
+  const r = rng(seed);
+  for (let y = 0; y < TILE; y++) {
+    for (let x = 0; x < TILE; x++) {
+      const board = Math.floor(y / 4);
+      let v = 1 + (r() - 0.5) * 0.1;
+      if (y % 4 === 0) v *= 0.8;
+      if ((x + (board % 2) * 8) % 8 === 0) v *= 0.85;
+      put(img, x, y, shade(0xa96a3d, v));
+    }
+  }
+  return img;
+}
+
+// Листва джунглей: густая, насыщенно-зелёная, с редкими просветами.
+function tileJungleLeaves(seed) {
+  const img = new ImageData(TILE, TILE);
+  const r = rng(seed);
+  for (let y = 0; y < TILE; y++) {
+    for (let x = 0; x < TILE; x++) {
+      const v = r();
+      if (v > 0.1) put(img, x, y, shade(0x2f9a36, 0.78 + r() * 0.45));
+      else put(img, x, y, 0x1f6a28, 0);
+    }
+  }
+  return img;
+}
+
+// Лианы: прозрачный фон и несколько вьющихся зелёных прядей.
+function tileVines(seed) {
+  const img = new ImageData(TILE, TILE);
+  const r = rng(seed);
+  for (let y = 0; y < TILE; y++) for (let x = 0; x < TILE; x++) put(img, x, y, 0, 0);
+  for (const sx of [2, 5, 9, 12]) {
+    let x = sx;
+    for (let y = 0; y < TILE; y++) {
+      put(img, x, y, shade(0x3f7a2a, 0.8 + r() * 0.4), 255);
+      if (r() > 0.55) {
+        const nx = Math.max(0, Math.min(TILE - 1, x + (r() > 0.5 ? 1 : -1)));
+        put(img, nx, y, shade(0x5a9a3a, 0.8 + r() * 0.4), 255);
+      }
+      if (r() > 0.65) x += r() > 0.5 ? 1 : -1;
+      x = Math.max(1, Math.min(14, x));
+    }
+  }
+  return img;
+}
+
+// Бамбук: три зелёных стволика с коленцами.
+function tileBamboo(seed) {
+  const img = new ImageData(TILE, TILE);
+  const r = rng(seed);
+  for (let y = 0; y < TILE; y++) for (let x = 0; x < TILE; x++) put(img, x, y, 0, 0);
+  for (const sx of [3, 8, 12]) {
+    for (let y = 0; y < TILE; y++) {
+      const node = y % 5 === 0;
+      const col = shade(node ? 0xb8d86a : 0x6aa83c, 0.9 + r() * 0.2);
+      put(img, sx, y, col, 255);
+      if (sx + 1 < TILE) put(img, sx + 1, y, shade(col, 0.82), 255);
+      if (node && sx + 2 < TILE) put(img, sx + 2, y, shade(0x8fc050, 1), 255);
+    }
+  }
+  return img;
+}
+
+// Папоротник: расходятся перистые вайи.
+function tileFern(seed) {
+  const img = new ImageData(TILE, TILE);
+  const r = rng(seed);
+  for (let y = 0; y < TILE; y++) for (let x = 0; x < TILE; x++) put(img, x, y, 0, 0);
+  for (let k = 0; k < 8; k++) {
+    const y = TILE - 1 - k;
+    put(img, 7, y, shade(0x5aae42, 1), 255);
+    for (const dir of [-1, 1]) {
+      const off = Math.round(k * 0.9);
+      if (off > 0) {
+        put(img, 7 + dir * off, y, shade(0x4e9a3a, 0.85 + r() * 0.3), 255);
+        put(img, 7 + dir * (off - 1), y, shade(0x3f8230, 0.85 + r() * 0.2), 255);
+      }
+    }
+  }
+  return img;
+}
+
+// Базальт: тёмный камень с вертикальными столбчатыми стыками.
+function tileBasalt(seed) {
+  const img = new ImageData(TILE, TILE);
+  const r = rng(seed);
+  for (let y = 0; y < TILE; y++) {
+    for (let x = 0; x < TILE; x++) {
+      let v = 1 + (r() - 0.5) * 0.14;
+      if (x % 5 === 0) v *= 0.72;
+      if (y % 7 === 0) v *= 0.86;
+      put(img, x, y, shade(0x4c4c56, v));
+    }
+  }
+  return img;
+}
+
+// Вулканический пепел: светлый порошковый грунт с тёмными крупинками.
+function tileAsh(seed) {
+  const img = new ImageData(TILE, TILE);
+  const r = rng(seed);
+  for (let y = 0; y < TILE; y++) {
+    for (let x = 0; x < TILE; x++) {
+      let hex = shade(0x8f8a86, 1 + (r() - 0.5) * 0.16);
+      if (r() > 0.9) hex = shade(0x625d5c, 1);
+      put(img, x, y, hex);
+    }
+  }
+  return img;
+}
+
+// Магма: тёмная порода, пронизанная раскалёнными оранжевыми трещинами.
+function tileMagma(seed) {
+  const img = new ImageData(TILE, TILE);
+  const r = rng(seed);
+  for (let y = 0; y < TILE; y++) {
+    for (let x = 0; x < TILE; x++) {
+      let hex = shade(0x3b1d14, 0.9 + r() * 0.2);
+      const crack = (x * 7 + y * 11) % 17 === 0 || (x + 2 * y) % 13 === 0;
+      if (crack) hex = shade(0xff8a2a, 0.85 + r() * 0.3);
+      else if (r() > 0.9) hex = shade(0xd45a1a, 1);
+      put(img, x, y, hex);
+    }
+  }
+  return img;
+}
+
+// Вулканический кирпич: тёмная кладка с пепельно-красной расшивкой.
+function tileVolcanicBricks(seed) {
+  const img = new ImageData(TILE, TILE);
+  const r = rng(seed);
+  for (let y = 0; y < TILE; y++) {
+    for (let x = 0; x < TILE; x++) {
+      const row = Math.floor(y / 4);
+      const off = (row % 2) * 8;
+      let hex = shade(0x51413c, 1 + (r() - 0.5) * 0.14);
+      if (y % 4 === 0 || (x + off) % 8 === 0) hex = shade(0x8a6a55, 0.95);
+      put(img, x, y, hex);
+    }
+  }
+  return img;
+}
+
+// Обугленное бревно: чёрная кора с тлеющими красными прожилками.
+function tileCharredLog(seed) {
+  const img = new ImageData(TILE, TILE);
+  const r = rng(seed);
+  for (let y = 0; y < TILE; y++) {
+    for (let x = 0; x < TILE; x++) {
+      let hex = shade(0x2c2624, 1 + (r() - 0.5) * 0.2);
+      if ((x * 5 + y * 3) % 19 === 0) hex = shade(0x8a4a2a, 0.9 + r() * 0.2);
+      else if (x % 4 === 0) hex = shade(0x1b1614, 1);
+      put(img, x, y, hex);
+    }
+  }
+  return img;
+}
+
 export const TILE_DEFS = [
   ['stone', () => tileStone(11)],
   ['dirt', () => tileDirt(22)],
@@ -941,6 +1215,24 @@ export const TILE_DEFS = [
   ['glass_frame', () => tileGlassFrame(561)],
   ['stone_bricks_cracked', () => tileStoneBricksCracked(573)],
   ['log_side', () => tileLogSide(585)],
+  // --- v1.3: Wild Biomes! ---
+  ['packed_ice', () => tilePackedIce(601)],
+  ['blue_ice', () => tileBlueIce(613)],
+  ['ice_bricks', () => tileIceBricks(625)],
+  ['ice_spikes', () => tileIceSpikes(637)],
+  ['crystal', () => tileCrystal(649)],
+  ['jungle_log_side', () => tileJungleLogSide(661)],
+  ['jungle_log_top', () => tileJungleLogTop(673)],
+  ['jungle_planks', () => tileJunglePlanks(685)],
+  ['jungle_leaves', () => tileJungleLeaves(697)],
+  ['vines', () => tileVines(709)],
+  ['bamboo', () => tileBamboo(721)],
+  ['fern', () => tileFern(733)],
+  ['basalt', () => tileBasalt(745)],
+  ['ash', () => tileAsh(757)],
+  ['magma', () => tileMagma(769)],
+  ['volcanic_bricks', () => tileVolcanicBricks(781)],
+  ['charred_log', () => tileCharredLog(793)],
 ];
 
 // Реестр тайлов: имя -> номер в атласе. Номер — позиция в TILE_DEFS, поэтому

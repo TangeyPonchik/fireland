@@ -63,6 +63,17 @@ export class Noise {
   biomeMap(x, z) {
     return this.fbm2(x * 0.0021 + 333, z * 0.0021 - 777, 3, 2, 0.55);
   }
+
+  // Влажность и «вулканизм» — отдельные каналы, чтобы новые биомы не
+  // сдвигали границы старых: температура (biomeMap) и высота решают, как
+  // прежде, а эти два шума лишь выбирают вариант внутри тёплых/жарких зон.
+  moistureMap(x, z) {
+    return this.fbm2(x * 0.0023 - 517, z * 0.0023 + 941, 3, 2, 0.55);
+  }
+
+  volcanicMap(x, z) {
+    return this.fbm2(x * 0.0026 + 811, z * 0.0026 + 259, 3, 2, 0.5);
+  }
 }
 
 // Палитра биомов: цвет травы/листвы/неба для каждого
@@ -73,15 +84,26 @@ export const BIOMES = {
   desert:  { grass: 0xbba94f, leaves: 0x6e7f3a, fog: 0xf0d9a8, sky: 0xf2dcae },
   snow:    { grass: 0x8fb9a0, leaves: 0x5f8f7f, fog: 0xe7f2ff, sky: 0xd9e9f7 },
   mountains:{ grass: 0x7c9f5e, leaves: 0x3e7a44, fog: 0xb7d2e6, sky: 0xa9c9e8 },
+  ice_caves:{ grass: 0x9fc4b0, leaves: 0x6f9f9f, fog: 0xcfe9ff, sky: 0xbfe0ff },
+  jungle:  { grass: 0x4c9a2e, leaves: 0x2e8b1e, fog: 0xa8d8c0, sky: 0x8fd0b8 },
+  volcanic:{ grass: 0x8a7a5c, leaves: 0x6b5a45, fog: 0xd9a08a, sky: 0xc98f7f },
 };
 
 export function biomeAt(x, z, noise, height, waterLevel) {
-  const m = noise.biomeMap(x, z);
-  const temp = m;
+  const temp = noise.biomeMap(x, z);
   if (height <= waterLevel + 1) return 'beach';
-  if (temp > 0.72) return 'desert';
   if (temp < 0.33) return 'snow';
+  // В жарком поясе часть земель становится вулканическими равнинами.
+  // Высокие горы оставляем горами, а не плоской лавой на склоне.
+  if (temp > 0.66 && height <= 52 && noise.volcanicMap(x, z) > 0.56) return 'volcanic';
+  if (temp > 0.72) return 'desert';
   if (height > 52) return 'mountains';
-  if (temp > 0.55) return 'forest';
+  if (temp > 0.55) {
+    // Тёплый пояс: влажные участки — джунгли, остальные — лес.
+    if (noise.moistureMap(x, z) > 0.55) return 'jungle';
+    return 'forest';
+  }
+  // На границе тёплых равнин тоже возможны джунгли, но только во влажных зонах.
+  if (temp > 0.46 && noise.moistureMap(x, z) > 0.64) return 'jungle';
   return 'plains';
 }

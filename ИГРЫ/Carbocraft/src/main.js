@@ -1,46 +1,46 @@
 import * as THREE from 'three';
-import { World, CHUNK, HEIGHT, WATER_LEVEL } from './world.js?v=1222a';
+import { World, CHUNK, HEIGHT, WATER_LEVEL } from './world.js?v=1300e';
 import {
   B, BLOCKS, PLACEABLE, HOTBAR_ITEMS, HOTBAR_SIZE, GROUPS, isSolid, isPlant, isLiquid,
   iconTile, shapeOf, hardnessOf, groupOf, isDoor, isDoorTop, isBed, selectionBox, occludes, shapeBoxes,
-} from './blocks.js?v=1222a';
-import { buildAtlas, TILES } from './textures.js?v=1222a';
-import { WaterSim } from './water.js?v=1222a';
-import { createAtlasTexture, createMaterials, createSky, PostFX, setAnisotropy } from './materials.js?v=1222a';
-import { chunkMeshesFor, disposeChunkMeshes } from './chunkmeshes.js?v=1222a';
-import { Player } from './player.js?v=1222a';
-import { createMenuUI } from './menu.js?v=1222a';
+} from './blocks.js?v=1300e';
+import { buildAtlas, TILES } from './textures.js?v=1300e';
+import { WaterSim } from './water.js?v=1300e';
+import { createAtlasTexture, createMaterials, createSky, PostFX, setAnisotropy } from './materials.js?v=1300e';
+import { chunkMeshesFor, disposeChunkMeshes } from './chunkmeshes.js?v=1300e';
+import { Player } from './player.js?v=1300e';
+import { createMenuUI } from './menu.js?v=1300e';
 import {
-  save as saveSettings, effectsForQuality, qualityPreset,
-} from './settings.js?v=1222a';
-import { storage } from './storage.js?v=1222a';
+  effectsForQuality, qualityPreset,
+} from './settings.js?v=1300e';
+import { storage } from './storage.js?v=1300e';
 import {
   loadWorlds, migrateLegacyWorlds, getWorldRecord, createWorldRecord,
   touchWorldRecord, pickWorldSeed, trashWorldRecord, restoreWorldRecord, purgeWorldRecord, loadTrash, clearTrash,
   resetAllProgressData,
-} from './worlds.js?v=1222a';
+} from './worlds.js?v=1300e';
 import {
   tr, tf, setLanguage, translateDom, getLanguage,
-} from './i18n.js?v=1222a';
+} from './i18n.js?v=1300e';
 import {
   capturePlayerState, normalizePlayerState, applyPlayerState, isSafePlayerPosition,
-} from './playerstate.js?v=1222a';
-import { WeatherSystem, morningFogAt } from './weather.js?v=1222a';
-import { biomeAt } from './noise.js?v=1222a';
-import { EditHistory } from './history.js?v=1222a';
+} from './playerstate.js?v=1300e';
+import { WeatherSystem, morningFogAt } from './weather.js?v=1300e';
+import { biomeAt } from './noise.js?v=1300e';
+import { EditHistory } from './history.js?v=1300e';
 import {
   brushPlan, floodFillPlan, copyRegion, pastePlan, applyPlan, expandSymmetry,
   NEXT_SYMMETRY, normalizeSymmetry, MAX_FILL_CELLS, MAX_REGION_CELLS,
-} from './buildtools.js?v=1222a';
-import { restoreVersion, deleteVersion, createManualVersion } from './versions.js?v=1222a';
+} from './buildtools.js?v=1300e';
+import { restoreVersion, deleteVersion, createManualVersion } from './versions.js?v=1300e';
 import {
   addGalleryPhoto, loadGallery, deleteGalleryPhoto, clearGallery,
-} from './gallery.js?v=1222a';
-import { BreakProgress, BreakParticles } from './breaking.js?v=1222a';
+} from './gallery.js?v=1300e';
+import { BreakProgress, BreakParticles } from './breaking.js?v=1300e';
 import {
   createSharedUniforms, createWaterUniforms,
   applyBlockShaders, applyWaterShaders, updateShaders,
-} from './shaders.js?v=1222a';
+} from './shaders.js?v=1300e';
 
 // ---------- Конфиг ----------
 const params = new URLSearchParams(location.search);
@@ -85,6 +85,9 @@ const biomeTints = {
   desert:    { grass: 0xbba94f, leaves: 0x6e7f3a },
   snow:      { grass: 0x9fc4b0, leaves: 0x5f8f7f },
   mountains: { grass: 0x7c9f5e, leaves: 0x3e7a44 },
+  ice_caves: { grass: 0x9fc4b0, leaves: 0x6f9f9f },
+  jungle:    { grass: 0x4c9a2e, leaves: 0x2e8b1e },
+  volcanic:  { grass: 0x8a7a5c, leaves: 0x6b5a45 },
 };
 
 // ---------- Рендерер ----------
@@ -1513,6 +1516,13 @@ window.addEventListener('keydown', (e) => {
 
   if (inventoryOpen) return;
 
+  // Консоль разработчика: T открывает панель команд внизу экрана.
+  if (e.code === 'KeyT') {
+    e.preventDefault();
+    openConsole();
+    return;
+  }
+
   if (handleBuilderHotkey(e)) return;
 
   if (e.code.startsWith('Digit')) {
@@ -1556,7 +1566,6 @@ function flashHint(text) {
 
 // ---------- Меню / пауза ----------
 const btnResume = document.getElementById('btn-resume');
-const btnSave = document.getElementById('btn-save');
 const btnRestart = document.getElementById('btn-restart');
 const btnExitMain = document.getElementById('btn-exit-main');
 const loadingEl = document.getElementById('loading');
@@ -1661,18 +1670,31 @@ renderer.domElement.addEventListener('mousedown', () => {
       !pauseEl.classList.contains('hidden')) startPlaying();
 });
 
-player.onLockChange = (locked) => {
+player.onLockChange = (locked, reason) => {
   player.setCursorHidden(locked || player.rawFallback);
-  const hint = document.getElementById('lock-hint');
-  if (!hint) return;
   if (locked) {
+    const hint = document.getElementById('lock-hint');
+    if (!hint) return;
     hint.classList.add('hidden');
     clearTimeout(hint._t);
     return;
   }
+  // Браузер забирает Esc себе и снимает захват мыши, не доставляя keydown.
+  // Поэтому пауза включается и по событию pointerlockchange: иначе игра
+  // продолжала бы идти без мыши. Отказ захвата (error) и намеренные выходы
+  // (инвентарь, фоторежим, оверлеи) сюда не попадают.
+  if (reason === 'change' && worldStarted && !photoMode && !player.paused
+      && !player.uiOpen && !player.lockedOut && performance.now() >= consoleResumeGuard) {
+    pauseGame();
+  }
+  const hint = document.getElementById('lock-hint');
+  if (!hint) return;
   clearTimeout(hint._t);
   hint._t = setTimeout(() => {
     if (document.pointerLockElement === renderer.domElement) return;
+    // На паузе, в инвентаре и поверхностных экранах подсказка о захвате мыши
+    // не нужна: управление там всё равно выключено.
+    if (player.paused || inventoryOpen || player.lockedOut || photoMode) return;
     hint.textContent = player.rawFallback
       ? tr('Мышь не захвачена браузером — обзор работает мышью без захвата. Esc — пауза.')
       : tr('Кликните по игре, чтобы вернуть захват мыши');
@@ -1682,27 +1704,11 @@ player.onLockChange = (locked) => {
   }, 120);
 };
 
-btnSave.addEventListener('click', async () => {
-  const ok = persistCurrentWorld(true);
-  saveSettings(ui.values());
-  btnSave.textContent = tr('Сохранение…');
-  // В режиме IndexedDB запись идёт в фоне — ждём подтверждения транзакции.
-  const persisted = await storage.flush();
-  const saved = ok && persisted;
-  btnSave.textContent = saved ? tr('Сохранено ✓') : tr('Ошибка сохранения');
-  setTimeout(() => { btnSave.textContent = tr('Сохранить мир'); }, 1500);
-});
-
 if (btnExitMain) btnExitMain.addEventListener('click', exitToMainMenu);
 btnRestart.addEventListener('click', createNewWorldAndOpen);
 
-document.addEventListener('keydown', (e) => {
-  if (e.code !== 'Escape') return;
-  if (!worldStarted) return;
-  if (debugOverlayOpen()) return;
-  if (photoMode) { exitPhotoMode(); return; }
-  if (toolMode !== 'build') { setToolMode('build'); return; }
-  if (inventoryOpen) { hideInventory(); return; }
+function pauseGame() {
+  if (!worldStarted || player.paused || photoMode || debugOverlayOpen()) return;
   pauseEl.classList.remove('hidden');
   player.enabled = false;
   player.paused = true;
@@ -1713,16 +1719,365 @@ document.addEventListener('keydown', (e) => {
   mouseLeftDown = false;
   if (document.pointerLockElement) document.exitPointerLock();
   updateToolUI();
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.code !== 'Escape') return;
+  // Только что закрытая консоль не должна тем же нажатием открыть паузу.
+  if (performance.now() < consoleResumeGuard) return;
+  if (!worldStarted) return;
+  if (debugOverlayOpen()) return;
+  if (photoMode) { exitPhotoMode(); return; }
+  // Сначала закрываем инвентарь: иначе Esc в открытой вкладке инструментов
+  // только сбрасывал режим, а сам инвентарь оставался открытым.
+  if (inventoryOpen) { hideInventory(); return; }
+  if (toolMode !== 'build') { setToolMode('build'); return; }
+  pauseGame();
 });
 
 function debugOverlayOpen() {
-  for (const id of ['settings', 'about', 'worlds']) {
+  for (const id of ['settings', 'about', 'worlds', 'versions', 'gallery', 'onboarding', 'dev-console']) {
     const el = document.getElementById(id);
     if (!el || el.classList.contains('hidden')) continue;
     return true;
   }
   return false;
 }
+
+// ---------- Консоль (T) ----------
+// Небольшая внутриигровая консоль: открывается на T, выполняет команды по
+// Enter, хранит историю (стрелки вверх/вниз). Пока она открыта, игра стоит
+// на паузе (как в меню паузы), но панель паузы скрыта.
+let consoleOpen = false;
+// Короткая защита от «двойного» срабатывания Esc: консоль закрывается, а
+// тот же keydown не должен сразу открыть паузу.
+let consoleResumeGuard = 0;
+const devConsoleEl = document.getElementById('dev-console');
+const consoleLogEl = document.getElementById('console-log');
+const consoleInputEl = document.getElementById('console-input');
+const consoleHistory = [];
+let consoleHistoryPos = -1;
+const CONSOLE_BIOME_ALIASES = {
+  beach: 'beach', 'пляж': 'beach',
+  plains: 'plains', 'равнины': 'plains', 'равнина': 'plains',
+  forest: 'forest', 'лес': 'forest',
+  desert: 'desert', 'пустыня': 'desert',
+  snow: 'snow', 'снег': 'snow', 'снежный': 'snow',
+  mountains: 'mountains', 'mountain': 'mountains', 'горы': 'mountains',
+  jungle: 'jungle', 'джунгли': 'jungle',
+  volcanic: 'volcanic', 'вулкан': 'volcanic',
+  'вулканические равнины': 'volcanic', 'вулканические_равнины': 'volcanic',
+  ice_caves: 'ice_caves', ice: 'ice_caves', 'лёд': 'ice_caves', 'лед': 'ice_caves',
+  'ледяные пещеры': 'ice_caves', 'ледяные_пещеры': 'ice_caves',
+};
+const CONSOLE_BIOME_LIST = 'beach, plains, forest, desert, snow, mountains, jungle, volcanic, ice_caves';
+const CONSOLE_ICE_BLOCKS = new Set([B.ICE, B.PACKED_ICE, B.BLUE_ICE]);
+const CONSOLE_TIME_ALIASES = {
+  day: 0.25, noon: 0.25, morning: 0.15, evening: 0.52, sunset: 0.52, night: 0.82, midnight: 0.75,
+};
+const CONSOLE_WEATHER_ALIASES = {
+  auto: 'auto', clear: 'clear', rain: 'rain', snow: 'snow', thunder: 'thunder',
+  'авто': 'auto', 'ясно': 'clear', 'дождь': 'rain', 'снег': 'snow', 'гроза': 'thunder',
+};
+
+function consolePrint(text, cls = '') {
+  if (!consoleLogEl) return;
+  const line = document.createElement('div');
+  if (cls) line.className = cls;
+  line.textContent = String(text);
+  consoleLogEl.appendChild(line);
+  while (consoleLogEl.children.length > 80) consoleLogEl.removeChild(consoleLogEl.firstChild);
+  consoleLogEl.scrollTop = consoleLogEl.scrollHeight;
+}
+
+function consoleBiomeSpot(biome) {
+  // Ищем ближайший чанк с нужным биомом (кольцами от игрока). Для ice_caves
+  // биом-источник — снег: затем ищем внутри чанка воздушную полость в
+  // ледяном поясе с ледяным полом.
+  const maxRing = 160; // чанков ≈ 2560 блоков
+  const wantIce = biome === 'ice_caves';
+  const targetBiome = wantIce ? 'snow' : biome;
+  const pcx = Math.floor(player.pos.x / CHUNK), pcz = Math.floor(player.pos.z / CHUNK);
+  const samples = [[8, 8], [4, 4], [12, 4], [4, 12], [12, 12], [8, 2], [2, 8], [14, 8], [8, 14]];
+  let snowTries = 0;
+  for (let r = 0; r <= maxRing; r++) {
+    for (let dz = -r; dz <= r; dz++) {
+      for (let dx = -r; dx <= r; dx++) {
+        if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue;
+        const cx = pcx + dx, cz = pcz + dz;
+        let hitX = 0, hitZ = 0, matched = false;
+        for (const [ox, oz] of samples) {
+          const wx = cx * CHUNK + ox, wz = cz * CHUNK + oz;
+          const h = world.continentAt(wx, wz);
+          if (biomeAt(wx, wz, world.noise, h, WATER_LEVEL) === targetBiome) {
+            matched = true; hitX = wx; hitZ = wz; break;
+          }
+        }
+        if (!matched) continue;
+        const c = world.getChunk(cx, cz) || world.ensureChunk(cx, cz);
+        if (!c) continue;
+        if (wantIce) {
+          snowTries++;
+          const lx0 = hitX - cx * CHUNK, lz0 = hitZ - cz * CHUNK;
+          const h0 = c.heights ? c.heights[lz0 * CHUNK + lx0] : null;
+          // Ищем полость в пределах чанка; если её нет — пробуем другой снежный чанк.
+          for (let lz = 0; lz < CHUNK; lz++) {
+            for (let lx = 0; lx < CHUNK; lx++) {
+              const bi = lz * CHUNK + lx;
+              if (c.biome && c.biome[bi] !== 4) continue; // snow
+              const h = c.heights ? c.heights[bi] : h0;
+              const wx = cx * CHUNK + lx, wz = cz * CHUNK + lz;
+              for (let y = 6; y <= h - 5; y++) {
+                const i = (y << 8) | (lz << 4) | lx;
+                if (c.blocks[i] !== B.AIR) continue;
+                if (!CONSOLE_ICE_BLOCKS.has(c.blocks[i - 256])) continue;
+                if (c.blocks[i + 256] !== B.AIR || c.blocks[i + 512] !== B.AIR) continue;
+                if (world.iceZoneAt(wx, y, wz) <= 0.56) continue;
+                return { x: wx + 0.5, y: y + 0.05, z: wz + 0.5, biome: 'ice_caves' };
+              }
+            }
+          }
+          if (snowTries >= 48) return null;
+          continue;
+        }
+        // Верхняя точка поверхности в колонке-образце: ищем сверху вниз
+        // твёрдый блок с двумя свободными клетками над ним.
+        const lx = hitX - cx * CHUNK, lz = hitZ - cz * CHUNK;
+        const h = c.heights ? c.heights[lz * CHUNK + lx] : world.continentAt(hitX, hitZ);
+        const top = Math.max(1, Math.min(HEIGHT - 3, h + 24));
+        for (let y = top; y >= Math.max(1, h - 2); y--) {
+          const i = (y << 8) | (lz << 4) | lx;
+          if (isSolid(c.blocks[i]) && !isSolid(c.blocks[i + 256]) && !isSolid(c.blocks[i + 512])) {
+            return { x: hitX + 0.5, y: y + 1.05, z: hitZ + 0.5, biome: targetBiome };
+          }
+        }
+        return { x: hitX + 0.5, y: h + 2.2, z: hitZ + 0.5, biome: targetBiome };
+      }
+    }
+  }
+  return null;
+}
+
+function consoleTeleport(x, y, z) {
+  player.setPosition(x, y, z);
+  player.vel.set(0, 0, 0);
+  updateQueue();
+  renderer.shadowMap.needsUpdate = true;
+}
+
+function consoleRunCommand(rawLine) {
+  const raw = String(rawLine || '').trim();
+  if (!raw) return;
+  consolePrint('> ' + raw, 'console-echo');
+  const body = raw.startsWith('/') ? raw.slice(1) : raw;
+  const parts = body.split(/\s+/);
+  const cmd = (parts.shift() || '').toLowerCase();
+  const args = parts;
+  const rest = args.join(' ');
+  const usage = (s) => consolePrint(tf('Использование: {usage}', { usage: s }), 'console-err');
+
+  if (cmd === 'help' || cmd === '?') {
+    consolePrint(tr('/teleport <биом> — к ближайшему биому'));
+    consolePrint(tr('/tp <x> <y> <z> — телепорт по координатам'));
+    consolePrint(tr('/collision <on|off> — столкновения блоков'));
+    consolePrint(tr('/time <day|noon|evening|midnight|0..1> — время суток'));
+    consolePrint(tr('/weather <clear|rain|snow|thunder|auto> — погода'));
+    consolePrint(tr('/fly <on|off> — полёт'));
+    consolePrint(tr('/pos, /seed — позиция и сид; /clear — очистить консоль'));
+    consolePrint(tf('Доступные биомы: {list}', { list: CONSOLE_BIOME_LIST }));
+    return;
+  }
+  if (cmd === 'clear' || cmd === 'cls') {
+    if (consoleLogEl) consoleLogEl.innerHTML = '';
+    consolePrint(tr('Консоль очищена'), 'console-ok');
+    return;
+  }
+  if (cmd === 'exit' || cmd === 'close' || cmd === 'q') { closeConsole(); return; }
+  if (cmd === 'seed') { consolePrint(tf('Сид: {seed}', { seed: SEED }), 'console-ok'); return; }
+  if (cmd === 'pos') {
+    consolePrint(tf('Позиция: X {x}, Y {y}, Z {z}', {
+      x: Math.round(player.pos.x * 10) / 10, y: Math.round(player.pos.y * 10) / 10, z: Math.round(player.pos.z * 10) / 10,
+    }), 'console-ok');
+    consolePrint(tf('Биом: {biome}', { biome: currentBiome(player.pos.x, player.pos.z) }), 'console-ok');
+    return;
+  }
+  if (cmd === 'teleport' || cmd === 'biome') {
+    if (!rest) { usage('/teleport <биом>'); consolePrint(tf('Доступные биомы: {list}', { list: CONSOLE_BIOME_LIST })); return; }
+    const key = rest.toLowerCase();
+    const biome = CONSOLE_BIOME_ALIASES[key];
+    if (!biome) {
+      consolePrint(tf('Неизвестный биом: {name}. Доступные биомы: {list}', { name: rest, list: CONSOLE_BIOME_LIST }), 'console-err');
+      return;
+    }
+    const spot = consoleBiomeSpot(biome);
+    if (!spot) {
+      consolePrint(tf('Биом «{biome}» не найден в радиусе {n} блоков', { biome, n: 2560 }), 'console-err');
+      return;
+    }
+    consoleTeleport(spot.x, spot.y, spot.z);
+    consolePrint(tf('Телепорт: {biome} → X {x}, Y {y}, Z {z}', {
+      biome: spot.biome, x: Math.round(spot.x), y: Math.round(spot.y), z: Math.round(spot.z),
+    }), 'console-ok');
+    return;
+  }
+  if (cmd === 'tp') {
+    if (args.length < 3 || !args.slice(0, 3).every((v) => Number.isFinite(Number(v)))) {
+      consolePrint(tr('Нужны числовые координаты: /tp <x> <y> <z>'), 'console-err');
+      return;
+    }
+    const x = Number(args[0]), z = Number(args[2]);
+    const y = Math.max(-20, Math.min(HEIGHT + 40, Number(args[1])));
+    consoleTeleport(x, y, z);
+    consolePrint(tf('Телепорт: X {x}, Y {y}, Z {z}', {
+      x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10, z: Math.round(z * 10) / 10,
+    }), 'console-ok');
+    return;
+  }
+  if (cmd === 'collision' || cmd === 'noclip') {
+    const a = (args[0] || '').toLowerCase();
+    if (a === 'off' || a === '0' || a === 'false' || a === 'выкл') {
+      player.noclip = true;
+      consolePrint(tr('Столкновения выключены — можно проходить сквозь блоки'), 'console-ok');
+      return;
+    }
+    if (a === 'on' || a === '1' || a === 'true' || a === 'вкл') {
+      if (player.collides(player.pos.x, player.pos.y, player.pos.z)) {
+        let lifted = false;
+        for (let dy = 1; dy <= 8; dy++) {
+          if (!player.collides(player.pos.x, player.pos.y + dy, player.pos.z)) {
+            player.setPosition(player.pos.x, player.pos.y + dy, player.pos.z);
+            lifted = true;
+            break;
+          }
+        }
+        if (!lifted) {
+          consolePrint(tr('Не удалось включить столкновения: нет свободного места рядом'), 'console-err');
+          return;
+        }
+      }
+      player.noclip = false;
+      consolePrint(tr('Столкновения включены'), 'console-ok');
+      return;
+    }
+    usage('/collision <on|off>');
+    consolePrint(tf('Столкновения: {state}', { state: tr(player.noclip ? 'выкл' : 'вкл') }), 'console-ok');
+    return;
+  }
+  if (cmd === 'time') {
+    let v = args[0];
+    if (v === 'set' || v === 'установить') v = args[1];
+    if (v === undefined) { usage('/time <day|noon|evening|midnight|0..1>'); return; }
+    let t = CONSOLE_TIME_ALIASES[String(v).toLowerCase()];
+    if (t === undefined) {
+      t = Number(v);
+      if (!Number.isFinite(t)) {
+        consolePrint(tr('Неизвестное время. Пример: /time day или /time 0.25'), 'console-err');
+        return;
+      }
+    }
+    timeOfDay = ((t % 1) + 1) % 1;
+    updateDayNight(true);
+    pausedNeedsRender = true;
+    consolePrint(tf('Время суток: {value}', { value: timeOfDay.toFixed(2) }), 'console-ok');
+    return;
+  }
+  if (cmd === 'weather') {
+    const a = (args[0] || '').toLowerCase();
+    const kind = CONSOLE_WEATHER_ALIASES[a];
+    if (!kind) { usage('/weather <clear|rain|snow|thunder|auto>'); return; }
+    weather.setOverride(kind);
+    if (!weather.enabled) consolePrint(tr('Погода отключена в настройках'), 'console-err');
+    consolePrint(tf('Погода: {value}', { value: kind }), 'console-ok');
+    return;
+  }
+  if (cmd === 'fly') {
+    const a = (args[0] || '').toLowerCase();
+    let on;
+    if (a === '') on = !player.flying;
+    else if (a === 'on' || a === '1' || a === 'true' || a === 'вкл') on = true;
+    else if (a === 'off' || a === '0' || a === 'false' || a === 'выкл') on = false;
+    else { usage('/fly <on|off>'); return; }
+    player.flying = on;
+    if (on) player.vel.y = 0;
+    consolePrint(tr(on ? 'Полёт включён' : 'Полёт выключен'), 'console-ok');
+    return;
+  }
+  consolePrint(tf('Неизвестная команда: {cmd}. Введите /help.', { cmd }), 'console-err');
+}
+
+function openConsole() {
+  if (consoleOpen || !worldStarted || photoMode || player.paused || debugOverlayOpen() || inventoryOpen) return;
+  if (!devConsoleEl || !consoleInputEl || !consoleLogEl) return;
+  consoleOpen = true;
+  // Сначала штатная пауза (мир замирает, захват мыши снимается), затем
+  // прячем панель паузы и показываем консоль.
+  pauseGame();
+  if (pauseEl) pauseEl.classList.add('hidden');
+  player.uiOpen = true;
+  devConsoleEl.classList.remove('hidden');
+  const title = document.getElementById('console-title');
+  if (title) title.textContent = tr('Консоль');
+  const hint = document.getElementById('console-hint');
+  if (hint) hint.textContent = tr('T — консоль · Esc — закрыть');
+  consoleInputEl.placeholder = tr('Команда… (/help — список)');
+  if (!consoleLogEl.children.length) consolePrint(tr('Добро пожаловать в консоль. /help — список команд.'), 'console-ok');
+  consoleInputEl.value = '';
+  consoleHistoryPos = consoleHistory.length;
+  setTimeout(() => { try { consoleInputEl.focus(); } catch { /* ignore */ } }, 0);
+}
+
+function closeConsole() {
+  if (!consoleOpen) return;
+  consoleOpen = false;
+  consoleResumeGuard = performance.now() + 350;
+  if (devConsoleEl) devConsoleEl.classList.add('hidden');
+  if (consoleInputEl) { try { consoleInputEl.blur(); } catch { /* ignore */ } }
+  // Возвращаемся в игру тем же путём, что и с паузы.
+  if (player.paused) startPlaying();
+  else { player.uiOpen = false; }
+}
+
+if (consoleInputEl) {
+  consoleInputEl.addEventListener('keydown', (e) => {
+    // Скрытый input сохраняет фокус после закрытия консоли; без этой проверки
+    // его обработчик перехватывал бы T и не давал открыть консоль снова.
+    if (!consoleOpen) return;
+    if (e.code === 'Enter') {
+      e.preventDefault();
+      const line = consoleInputEl.value;
+      if (line.trim()) {
+        consoleHistory.push(line);
+        if (consoleHistory.length > 60) consoleHistory.shift();
+        consoleRunCommand(line);
+      }
+      consoleInputEl.value = '';
+      consoleHistoryPos = consoleHistory.length;
+      return;
+    }
+    if (e.code === 'ArrowUp' || e.code === 'ArrowDown') {
+      e.preventDefault();
+      if (!consoleHistory.length) return;
+      if (e.code === 'ArrowUp') consoleHistoryPos = Math.max(0, consoleHistoryPos - 1);
+      else consoleHistoryPos = Math.min(consoleHistory.length, consoleHistoryPos + 1);
+      consoleInputEl.value = consoleHistoryPos < consoleHistory.length ? consoleHistory[consoleHistoryPos] : '';
+      return;
+    }
+    // Пустой ввод + T — закрыть консоль той же клавишей, которой открыли.
+    if (e.code === 'KeyT' && consoleInputEl.value === '') { e.preventDefault(); e.stopPropagation(); closeConsole(); return; }
+    e.stopPropagation();
+  });
+}
+if (devConsoleEl) devConsoleEl.addEventListener('click', (e) => {
+  if (consoleInputEl && e.target !== consoleInputEl) { try { consoleInputEl.focus(); } catch { /* ignore */ } }
+});
+// Escape закрывает консоль до того, как его увидит обработчик паузы.
+window.addEventListener('keydown', (e) => {
+  if (!consoleOpen || e.code !== 'Escape') return;
+  e.preventDefault();
+  e.stopPropagation();
+  e.stopImmediatePropagation();
+  closeConsole();
+}, true);
 
 // ---------- Спавн ----------
 function findSpawn() {
@@ -2636,6 +2991,7 @@ function applySettings(s) {
   player.tuning.invertY = s.invertY;
   player.tuning.walkSpeed = s.walkSpeed;
   player.tuning.flySpeed = s.flySpeed;
+  player.tuning.flyAccel = s.flyAccel;
   player.tuning.jumpHeight = s.jumpHeight;
 
   statsEl.style.display = s.showHud ? '' : 'none';
@@ -2695,7 +3051,6 @@ function applySettings(s) {
 
 function refreshUiLanguage() {
   if (btnResume) btnResume.textContent = tr('Продолжить');
-  if (btnSave) btnSave.textContent = tr('Сохранить мир');
   if (btnRestart) btnRestart.textContent = tr('Новый мир');
   if (btnExitMain) btnExitMain.textContent = tr('Выйти в главное меню');
   const ps = document.getElementById('btn-pause-settings');
@@ -2706,6 +3061,11 @@ function refreshUiLanguage() {
   if (pg) pg.textContent = tr('Галерея');
   const userHint = document.getElementById('lock-hint');
   if (userHint) userHint.textContent = tr('Кликните по игре, чтобы захватить мышь');
+  const consoleTitle = document.getElementById('console-title');
+  if (consoleTitle) consoleTitle.textContent = tr('Консоль');
+  const consoleHint = document.getElementById('console-hint');
+  if (consoleHint) consoleHint.textContent = tr('T — консоль · Esc — закрыть');
+  if (consoleInputEl) consoleInputEl.placeholder = tr('Команда… (/help — список)');
   buildHotbar();
   buildInventory();
   updateToolUI();
@@ -2882,7 +3242,7 @@ const ui = createMenuUI({
   },
   getStats: () => ({
     seed: SEED,
-    blocks: Object.keys(BLOCKS).length - 1,
+    blocks: PLACEABLE.length,
     tiles: Object.keys(TILES).length,
     chunks: world.chunks.size,
     playing: worldStarted,

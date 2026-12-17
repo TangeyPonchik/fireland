@@ -38,6 +38,15 @@ export class BreakProgress {
   // Возвращает 'progress' | 'done' | 'idle'.
   hold(dt, hit, hardnessOf, breakFn) {
     if (!hit) { this.reset(); return 'idle'; }
+    // Пауза между блоками в серии: раньше repeatCooldown уменьшался только
+    // в idle(), а при зажатой ЛКМ idle() не вызывался — блоки «прощёлкивались»
+    // без обещанной задержки.
+    if (this.repeatCooldown > 0) {
+      this.repeatCooldown = Math.max(0, this.repeatCooldown - dt);
+      this.target = null;
+      this.progress = 0;
+      return 'progress';
+    }
     const total = BreakProgress.duration(hardnessOf(hit.id));
     if (!Number.isFinite(total)) { this.reset(); return 'blocked'; }
     if (!this.target || this.target.x !== hit.x || this.target.y !== hit.y || this.target.z !== hit.z || this.target.id !== hit.id) {

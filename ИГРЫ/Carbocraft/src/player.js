@@ -1,8 +1,8 @@
 // Игрок: плавное управление в духе Minecraft — инерция, ускорение, приседание.
 
 import * as THREE from 'three';
-import { isSolid, B, isClimbable, collisionBoxes, shapeOf } from './blocks.js?v=1222a';
-import { HEIGHT } from './world.js?v=1222a';
+import { isSolid, B, isClimbable, collisionBoxes, shapeOf } from './blocks.js?v=1300e';
+import { HEIGHT } from './world.js?v=1300e';
 
 const WATER_ID = B.WATER;
 // Скорость лазанья по лестнице (как в MC: ~2.35 блока/сек вверх, вниз
@@ -35,6 +35,8 @@ export const DEFAULT_TUNING = {
   invertY: false,
   walkSpeed: 4.3,
   flySpeed: 12,
+  // Насколько быстро полёт набирает и сбрасывает скорость (было жёстко 10).
+  flyAccel: 10,
   // Сила прыжка (не высота!). При GRAVITY=32 пик пути = v²/(2g).
   // v=8.2 давал пик 0.983 блока — на блок залезть было НЕЛЬЗЯ.
   // v=9.5 даёт ~1.33 блока: уверенно преодолевает 1 блок с запасом.
@@ -59,6 +61,8 @@ export class Player {
     this.inWater = false;
     this.onLadder = false;
     this.flying = false;
+    // Режим прохождения сквозь блоки (консоль: /collision off).
+    this.noclip = false;
     this.crouching = false;
     // Желание присесть (клавиша зажата) и фактический присед. Фактический
     // не снимается, пока над головой потолок: иначе игрок «выпрямлялся бы»
@@ -171,13 +175,13 @@ export class Player {
       // enabled НЕ трогаем: выход из захвата мыши (Esc отпускает её ещё до
       // нашей паузы) не должен выключать управление — терялся WASD.
       // Включение управления — только startPlaying(), клик по канвасу и клавиши.
-      if (this.onLockChange) this.onLockChange(locked);
+      if (this.onLockChange) this.onLockChange(locked, 'change');
     });
 
     document.addEventListener('pointerlockerror', () => {
       this.lastLockError = 'pointerlockerror';
       this.rawFallback = true;          // включаем обзор по движению мыши
-      if (this.onLockChange) this.onLockChange(false);
+      if (this.onLockChange) this.onLockChange(false, 'error');
     });
 
     // Обзор без pointer lock: обычная мышь над окном игры.
@@ -218,15 +222,15 @@ export class Player {
         // (WASD/клики) продолжает работать.
         r.then(() => { this.rawFallback = false; })
          .catch((err) => {
-           this.rawFallback = true;
-           this.lastLockError = (err && err.message) || 'rejected';
-           if (this.onLockChange) this.onLockChange(false);
+            this.rawFallback = true;
+            this.lastLockError = (err && err.message) || 'rejected';
+            if (this.onLockChange) this.onLockChange(false, 'error');
          });
       }
     } catch (e) {
       this.rawFallback = true;
       this.lastLockError = e && e.message;
-      if (this.onLockChange) this.onLockChange(false);
+      if (this.onLockChange) this.onLockChange(false, 'error');
       return false;
     }
     return true;
@@ -449,7 +453,9 @@ export class Player {
       if (k.has('ShiftLeft') || k.has('ShiftRight') || k.has('ControlLeft') || k.has('ControlRight')) vy -= 1;
       const desiredY = vy * speed;
 
-      const a = 10;
+      // Раньше ускорение разгона/торможения в полёте было жёстко равно 10;
+      // теперь его можно настроить в «Управлении».
+      const a = Math.max(1, Number(this.tuning.flyAccel) || 10);
       this.vel.x += (desiredX - this.vel.x) * Math.min(1, a * dt);
       this.vel.y += (desiredY - this.vel.y) * Math.min(1, a * dt);
       this.vel.z += (desiredZ - this.vel.z) * Math.min(1, a * dt);
@@ -545,6 +551,7 @@ export class Player {
       keys: [...this.keys],
       onGround: this.onGround,
       flying: this.flying,
+      noclip: this.noclip,
       crouching: this.crouching,
       yaw: +this.yaw.toFixed(2),
       pitch: +this.pitch.toFixed(2),
@@ -556,6 +563,14 @@ export class Player {
 
   move(dx, dy, dz) {
     const p = this.pos;
+
+    if (this.noclip) {
+      // Столкновения выключены: двигаемся точно по вектору скорости.
+      p.x += dx; p.y += dy; p.z += dz;
+      this.onGround = false;
+      this.inWater = false;
+      return;
+    }
 
     if (dx !== 0) {
       if (!this.collides(p.x + dx, p.y, p.z)) p.x += dx;

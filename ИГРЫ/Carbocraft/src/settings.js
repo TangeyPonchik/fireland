@@ -3,14 +3,14 @@
 // умолчание. UI не знает о деталях — он строит контролы из этого описания,
 // а apply*() в main.js применяет значения к реальным объектам движка.
 
-import { storage } from './storage.js?v=1222a';
+import { storage } from './storage.js?v=1300e';
 
 // v5: переделан свет и цвет (HDR + bloom, факелы тёплые точечные), добавлен
 //     день/ночь и масштаб картинки. Ключ намеренно не менялся в v1.2.1:
 //     новые поля качества имеют безопасные значения по умолчанию, поэтому
 //     сохранённые настройки игроков продолжают работать.
 export const SETTINGS_KEY = 'carbocraft3:settings:v5';
-export const GAME_VERSION = 'v1.2.2: Builder Revolution!';
+export const GAME_VERSION = 'v1.3: Wild Biomes!';
 
 // Пять пресетов качества. profile — связанные параметры, которые пресет
 // выставляет при выборе; после этого их снова можно менять вручную.
@@ -19,31 +19,31 @@ export const GAME_VERSION = 'v1.2.2: Builder Revolution!';
 export const QUALITY_PRESETS = [
   {
     value: 'terrible', label: 'Ужасное',
-    tip: 'Этот Preset должен помогать на устройствах очень старых лет которые не могут выдержать даже базовую нагрузку.',
+    tip: 'Самый лёгкий режим для очень старых устройств: без HDR, теней и постобработки.',
     profile: { viewDistance: 2, shadowMapSize: 512, shadowRadius: 24, pixelRatio: 0.5, sharpMode: 2, shadowQuality: 0, shadowAutoUpdate: false, frameBudgetMs: 2 },
     effects: { mode: 'direct', bloomIterations: 0, aoStrength: 0, aoRadius: 0, skyDetail: 0, sharpen: 0, grain: 0, shadows: false },
   },
   {
     value: 'low', label: 'Низкое',
-    tip: 'Этот Preset может обеспечить высокую производительность на слабых устройствах или в очень нагруженных сценах.',
+    tip: 'Для слабых устройств и нагруженных сцен: простое освещение и небольшая дальность.',
     profile: { viewDistance: 4, shadowMapSize: 1024, shadowRadius: 32, pixelRatio: 0.7, sharpMode: 2, shadowQuality: 0, shadowAutoUpdate: false, frameBudgetMs: 3 },
     effects: { mode: 'direct', bloomIterations: 0, aoStrength: 0, aoRadius: 0, skyDetail: 0, sharpen: 0, grain: 0, shadows: true },
   },
   {
     value: 'medium', label: 'Среднее',
-    tip: 'Этот Preset создан для комфортной игры с нормальной производительностью на средних устройствах. Рекомендуется.',
+    tip: 'Комфортная игра на средних устройствах: HDR, тени и сбалансированная дальность. Рекомендуется.',
     profile: { viewDistance: 6, shadowMapSize: 2048, shadowRadius: 40, pixelRatio: 1, sharpMode: 2, shadowQuality: 1, shadowAutoUpdate: false, frameBudgetMs: 5 },
     effects: { mode: 'hdr', bloomIterations: 1, aoStrength: 0, aoRadius: 0, skyDetail: 0, sharpen: 0, grain: 0, shadows: true },
   },
   {
     value: 'high', label: 'Высокое',
-    tip: 'Этот Preset дает красивую графику на мощных устройствах.',
+    tip: 'Красивая графика для мощных устройств: мягкие тени, SSAO и улучшенное небо.',
     profile: { viewDistance: 8, shadowMapSize: 2048, shadowRadius: 48, pixelRatio: 1.25, sharpMode: 2, shadowQuality: 2, shadowAutoUpdate: false, frameBudgetMs: 7 },
     effects: { mode: 'hdr', bloomIterations: 2, aoStrength: 0.58, aoRadius: 0.75, skyDetail: 1, sharpen: 0, grain: 0, shadows: true },
   },
   {
     value: 'ultra', label: 'Ультра',
-    tip: 'Этот Preset обеспечивает самую возможную красивую графику на очень мощных компьютерах. Потребляет много VRAM и RAM!',
+    tip: 'Максимальное качество для очень мощных компьютеров: 4K-тени, плотное SSAO, резкость и зерно. Требует много VRAM и RAM.',
     profile: { viewDistance: 10, shadowMapSize: 4096, shadowRadius: 64, pixelRatio: 1.5, sharpMode: 2, shadowQuality: 2, shadowAutoUpdate: false, frameBudgetMs: 8 },
     effects: { mode: 'hdr', bloomIterations: 3, aoStrength: 0.78, aoRadius: 1.05, skyDetail: 2, sharpen: 0.18, grain: 0.015, shadows: true },
   },
@@ -98,12 +98,12 @@ export const SETTINGS = {
   sunIntensity: { group: 'graphics-color', label: 'Солнце', type: 'range', min: 0, max: 8, step: 0.05, def: 2.7, hint: 'направленный свет, даёт тени' },
   ambientIntensity: { group: 'graphics-color', label: 'Общая засветка', type: 'range', min: 0, max: 4, step: 0.05, def: 0.55, hint: 'подсветка самых тёмных мест' },
   fogDensity:   { group: 'graphics-color', label: 'Плотность тумана', type: 'range', min: 0, max: 3, step: 0.01, def: 0.85, hint: '1 — как задумано, 0 — выключить' },
+  lightSources: { group: 'graphics-color', label: 'Свет факелов', type: 'range', min: 0, max: 2, step: 0.05, def: 1, hint: 'яркость света факелов, светокамня, светильников, кристаллов и магмы' },
 
   // ---------- Время суток ----------
   dayNight:     { group: 'time', label: 'Смена дня и ночи', type: 'toggle', def: true, hint: 'ночью мир темнеет и видны факелы; спать можно в кровати ночью' },
   weatherEvents:{ group: 'time', label: 'Погодные события', type: 'toggle', def: true, hint: 'дождь, снег в зимнем биоме, гроза и утренний туман; выключено — только ясная погода без осадков' },
   dayLength:    { group: 'time', label: 'Длина суток, мин', type: 'range', min: 4, max: 60, step: 1, def: 20, hint: 'полный цикл день + ночь; 20 мин — как в Minecraft, 8 — «марафон в темноте»' },
-  lightSources: { group: 'time', label: 'Свет факелов', type: 'range', min: 0, max: 2, step: 0.05, def: 1, hint: 'яркость света факелов, светокамня и светильников' },
 
   // ---------- Качество ----------
   quality:      { group: 'graphics-quality', label: 'Качество (может повлиять на производительность)', type: 'quality', def: DEFAULT_QUALITY },
@@ -126,13 +126,14 @@ export const SETTINGS = {
 
   // ---------- Вода ----------
   waterSim:     { group: 'graphics-quality', label: 'Симуляция воды', type: 'toggle', def: true, hint: 'вода течёт и высыхает; выключено — вода только статичная' },
-  waterSpeed:   { group: 'graphics-quality', label: 'Скорость воды', type: 'range', min: 1, max: 8, step: 1, def: 4, hint: 'шагов симуляции в секунду; меньше — быстрее, но во сне' },
+  waterSpeed:   { group: 'graphics-quality', label: 'Скорость воды', type: 'range', min: 1, max: 8, step: 1, def: 4, hint: 'шагов симуляции в секунду; меньше — быстрее, но грубее' },
 
   // ---------- Управление ----------
   fov:          { group: 'controls', label: 'Поле зрения', type: 'range', min: 50, max: 120, step: 1, def: 75, hint: 'угол обзора по вертикали' },
   mouseSensitivity: { group: 'controls', label: 'Чувствительность мыши', type: 'range', min: 0.2, max: 3, step: 0.05, def: 1 },
   invertY:      { group: 'controls', label: 'Инверсия мыши по вертикали', type: 'toggle', def: false },
   flySpeed:     { group: 'controls', label: 'Скорость полёта', type: 'range', min: 4, max: 40, step: 1, def: 14 },
+  flyAccel:     { group: 'controls', label: 'Ускорение полёта', type: 'range', min: 1, max: 40, step: 1, def: 10, hint: 'как быстро полёт разгоняется и тормозит; больше — резче' },
   walkSpeed:    { group: 'controls', label: 'Скорость ходьбы', type: 'range', min: 2, max: 12, step: 0.25, def: 4.8 },
   jumpHeight:   { group: 'controls', label: 'Сила прыжка', type: 'range', min: 8.5, max: 14, step: 0.1, def: 9.5, hint: 'ниже 8.8 — на блок не запрыгнуть' },
 

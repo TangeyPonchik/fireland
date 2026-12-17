@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
-<title>Carbocraft v1.2.2: Builder Revolution!</title>
+<title>Carbocraft v1.3: Wild Biomes!</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%237ec850'/%3E%3Crect x='2' y='2' width='5' height='5' fill='%238b6b43'/%3E%3Crect x='9' y='9' width='5' height='5' fill='%238d8d8d'/%3E%3C/svg%3E">
 <style>
   :root {
@@ -405,7 +405,7 @@
   }
   #lock-hint.hidden { display: none; }
 
-  /* ===== Carbocraft v1.2.2: Builder Revolution! ===== */
+  /* ===== Carbocraft v1.3: Wild Biomes! ===== */
   :root {
     --ui-scale: 1;
     --hud-bg: rgba(10, 14, 20, 0.55);
@@ -549,6 +549,23 @@
   }
   body.colorblind-mode .world-row.current { border-style: double; border-width: 3px; }
   body.colorblind-mode #item-name { border: 1px solid #ffd84d; }
+  /* ===== Консоль (T) ===== */
+  #dev-console {
+    position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
+    width: min(760px, 94vw); z-index: 60; box-sizing: border-box;
+    background: rgba(6, 10, 16, 0.94); border: 1px solid rgba(140, 190, 255, 0.38);
+    border-radius: 10px; padding: 10px 12px; color: #d8e6f5;
+    font: 13px/1.45 ui-monospace, Consolas, monospace;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+  }
+  #dev-console.hidden { display: none; }
+  .console-head { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 6px; color: #9fc4e8; font-size: 11px; letter-spacing: .04em; text-transform: uppercase; }
+  .console-log { max-height: 32vh; overflow-y: auto; white-space: pre-wrap; word-break: break-word; margin-bottom: 8px; }
+  .console-log .console-echo { color: #7fa7cc; }
+  .console-log .console-err { color: #ff9d8a; }
+  .console-log .console-ok { color: #c7e7c0; }
+  .console-input { width: 100%; box-sizing: border-box; background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(160, 200, 240, 0.3); border-radius: 6px; padding: 7px 9px; color: #fff; font: inherit; outline: none; }
+  .console-input:focus { border-color: rgba(120, 200, 255, 0.8); }
 </style>
 </head>
 <body>
@@ -569,6 +586,16 @@
   <div id="hotbar" data-i18n-skip></div>
 </div>
 
+<!-- Консоль (T) -->
+<div id="dev-console" class="hidden" role="dialog" aria-label="Консоль">
+  <div class="console-head">
+    <span id="console-title">Консоль</span>
+    <span id="console-hint">T — консоль · Esc — закрыть</span>
+  </div>
+  <div id="console-log" class="console-log"></div>
+  <input id="console-input" class="console-input" type="text" autocomplete="off" spellcheck="false" placeholder="Команда… (/help — список)">
+</div>
+
 <!-- Фоторежим -->
 <div id="photo-bar" class="hidden" data-i18n-skip>
   <span id="photo-controls"></span>
@@ -585,9 +612,7 @@
     <div class="mm-version" id="mm-version" data-i18n-skip>загрузка…</div>
     <div class="mm-buttons">
       <div class="btn mm-btn mm-primary" id="mm-play">Играть</div>
-      <div class="btn mm-btn secondary" id="mm-worlds">Миры</div>
       <div class="btn mm-btn secondary" id="mm-gallery">Галерея</div>
-      <div class="btn mm-btn secondary" id="mm-onboard">Обучение</div>
       <div class="btn mm-btn secondary" id="mm-settings">Настройки</div>
       <div class="btn mm-btn secondary" id="mm-about">Об игре</div>
     </div>
@@ -666,7 +691,7 @@
       </div>
       <p class="onboard-note">
         Язык, качество графики и чувствительность мыши сохранятся в настройках. Обучение можно
-        открыть снова кнопкой «Обучение» в главном меню.
+        открыть снова в разделе «Об игре».
       </p>
     </div>
     <div id="onboard-step-2" class="onboard-step hidden">
@@ -685,7 +710,7 @@
       </div>
     </div>
     <div id="onboard-step-3" class="onboard-step hidden">
-      <p class="onboard-lead">Короткая шпаргалка перед первым шагом в мир:</p>
+      <p class="onboard-lead">Короткая шпаргалка по управлению:</p>
       <ul class="onboard-list">
         <li><span class="keys"><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd></span><span>идти, <kbd>Пробел</kbd> — прыжок, двойной пробел — полёт</span></li>
         <li><span class="keys"><kbd>ЛКМ</kbd> / <kbd>ПКМ</kbd></span><span>ломать и ставить блоки; <kbd>E</kbd> — инвентарь</span></li>
@@ -732,7 +757,7 @@
   <div class="panel mm-panel wide">
     <div class="mm-head">
       <h2>Об игре</h2>
-      <div class="mm-head-note">Carbocraft v1.2.2: Builder Revolution!</div>
+      <div class="mm-head-note">Carbocraft v1.3: Wild Biomes!</div>
     </div>
     <div class="about-body">
       <p class="about-lead">
@@ -807,6 +832,7 @@
       </div>
     </div>
     <div class="mm-actions">
+      <div class="btn small secondary" id="about-tutorial">Обучение</div>
       <div class="btn small primary" id="about-back">Назад</div>
     </div>
   </div>
@@ -818,7 +844,6 @@
     <div class="title" style="font-size:30px">Пауза</div>
     <div class="subtitle">Carbocraft</div>
     <div class="btn" id="btn-resume">Продолжить</div>
-    <div class="btn secondary" id="btn-save">Сохранить мир</div>
     <div class="btn secondary" id="btn-photo">Фоторежим</div>
     <div class="btn secondary" id="btn-pause-gallery">Галерея</div>
     <div class="btn secondary" id="btn-pause-settings">Настройки</div>
@@ -887,9 +912,9 @@
 
   // Сначала хранилище (IndexedDB + перенос старых данных из localStorage),
   // затем main.js: он читает настройки/реестр миров/правки синхронно при загрузке.
-  import('./src/storage.js?v=1222a')
+  import('./src/storage.js?v=1300e')
     .then((m) => m.initStorage())
-    .then(() => { window.__dbg('Загрузка модулей…'); return import('./src/main.js?v=1222a'); })
+    .then(() => { window.__dbg('Загрузка модулей…'); return import('./src/main.js?v=1300e'); })
     .then(() => window.__dbg('Модули загружены'))
     .catch((e) => {
       window.__dbg('Не удалось загрузить игру');

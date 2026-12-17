@@ -5,7 +5,7 @@
 
 // Хранилище (IndexedDB с синхронным кэшем, см. storage.js). Функции реестра
 // принимают его параметром, чтобы в тестах можно было подставить заглушку.
-import { storage as defaultStorage } from './storage.js?v=1222a';
+import { storage as defaultStorage } from './storage.js?v=1300e';
 
 export const WORLDS_KEY = 'carbocraft3:worlds:v1';
 export const TRASH_KEY = 'carbocraft3:trash:v1';
@@ -97,7 +97,13 @@ function hasLegacyEdits(raw) {
 // миграции — иначе название не будет датой/временем, как требуется в списке.
 export function migrateLegacyWorlds(storage = defaultStorage, now = Date.now()) {
   const existing = loadWorlds(storage);
-  if (existing.length) return existing;
+  // Реестр уже создавался (даже если сейчас пуст — все миры в корзине):
+  // повторная миграция воскрешала бы удалённые legacy-миры, ведь их правки
+  // остаются в хранилище до окончательного удаления из корзины.
+  let registryRaw = null;
+  try { registryRaw = storage.getItem(WORLDS_KEY); } catch { registryRaw = null; }
+  if (registryRaw !== null) return existing;
+  const trashed = loadTrash(storage);
   const keys = [];
   try {
     for (let i = 0; i < storage.length; i++) {
@@ -109,6 +115,7 @@ export function migrateLegacyWorlds(storage = defaultStorage, now = Date.now()) 
   for (const key of keys) {
     const seed = legacySeedFromKey(key);
     if (seed === null) continue;
+    if (trashed.some((w) => w.storageId === String(seed))) continue;
     let raw = null;
     try { raw = storage.getItem(key); } catch { raw = null; }
     if (!raw || !hasLegacyEdits(raw)) continue;

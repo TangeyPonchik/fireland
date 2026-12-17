@@ -3,10 +3,10 @@
 
 import {
   SETTINGS, GROUPS, QUALITY_PRESETS, defaults, load, save, resetSaved, applyQualityPreset, GAME_VERSION,
-} from './settings.js?v=1222a';
-import { tr, tf, translateDom, getLanguage } from './i18n.js?v=1222a';
-import { loadVersions } from './versions.js?v=1222a';
-import { storage } from './storage.js?v=1222a';
+} from './settings.js?v=1300e';
+import { tr, tf, translateDom, getLanguage } from './i18n.js?v=1300e';
+import { loadVersions } from './versions.js?v=1300e';
+import { storage } from './storage.js?v=1300e';
 
 const $ = (id) => document.getElementById(id);
 const ONBOARDED_KEY = 'carbocraft3:onboarded:v1';
@@ -52,6 +52,9 @@ export function createMenuUI({
   let galleryReturnEl = mainmenuEl;
   let onboardingReturnEl = mainmenuEl;
   let onboardStep = 1;
+  // Первичный запуск (создать первый мир) или повторное открытие из «Об игре».
+  // В повторном режиме последний шаг не должен создавать новый мир.
+  let onboardFirstRun = true;
   let resetProgressArmed = false;
   let resetProgressTimer = 0;
 
@@ -252,9 +255,31 @@ export function createMenuUI({
     clearTimeout(pendingDeleteTimer);
     pendingDeleteId = null;
     if (pendingDeleteBtn) {
-      pendingDeleteBtn.textContent = 'Удалить';
+      pendingDeleteBtn.textContent = tr('Удалить');
       pendingDeleteBtn.classList.remove('confirm');
       pendingDeleteBtn = null;
+    }
+  }
+
+  // Удаление навсегда и очистка корзины необратимы: как и удаление мира,
+  // требуем второго нажатия в течение трёх секунд.
+  let pendingPurgeId = null;
+  let pendingPurgeBtn = null;
+  let pendingTrashClear = false;
+  let pendingTrashTimer = 0;
+  function clearPendingTrash() {
+    clearTimeout(pendingTrashTimer);
+    pendingPurgeId = null;
+    if (pendingPurgeBtn) {
+      pendingPurgeBtn.textContent = tr('Удалить навсегда');
+      pendingPurgeBtn.classList.remove('confirm');
+      pendingPurgeBtn = null;
+    }
+    pendingTrashClear = false;
+    const clearBtn = $('trash-clear');
+    if (clearBtn) {
+      clearBtn.textContent = tr('Очистить корзину');
+      clearBtn.classList.remove('confirm');
     }
   }
 
@@ -267,6 +292,7 @@ export function createMenuUI({
 
   function setTrashView(open) {
     trashOpen = !!open;
+    clearPendingTrash();
     if (trashPanelEl) trashPanelEl.classList.toggle('hidden', !trashOpen);
     if (worldsListEl) worldsListEl.classList.toggle('hidden', trashOpen);
     if (worldsTrashBtn) {
@@ -283,6 +309,7 @@ export function createMenuUI({
 
   function buildTrash() {
     if (!trashListEl) return;
+    clearPendingTrash();
     trashListEl.innerHTML = '';
     let list = [];
     try { list = typeof getTrash === 'function' ? (getTrash() || []) : []; } catch { list = []; }
@@ -318,6 +345,16 @@ export function createMenuUI({
       purge.type = 'button'; purge.className = 'world-btn danger world-purge';
       purge.textContent = tr('Удалить навсегда');
       purge.addEventListener('click', () => {
+        if (pendingPurgeId !== w.id) {
+          clearPendingTrash();
+          pendingPurgeId = w.id;
+          pendingPurgeBtn = purge;
+          purge.textContent = tr('Удалить навсегда?');
+          purge.classList.add('confirm');
+          pendingTrashTimer = setTimeout(clearPendingTrash, 3000);
+          return;
+        }
+        clearPendingTrash();
         if (typeof onPurgeWorld === 'function') onPurgeWorld(w.id);
         buildTrash();
         if (worldsTrashBtn) {
@@ -471,6 +508,7 @@ export function createMenuUI({
       restore.textContent = tr('Восстановить эту версию');
       restore.addEventListener('click', () => {
         if (typeof onRestoreVersion === 'function') onRestoreVersion(versionsWorld, v.id);
+        buildVersions();
       });
       const del = document.createElement('button');
       del.type = 'button'; del.className = 'world-btn danger version-delete';
@@ -558,7 +596,7 @@ export function createMenuUI({
     const next = $('onboard-next');
     if (next) next.classList.toggle('hidden', onboardStep === 3);
     const finish = $('onboard-finish');
-    if (finish) finish.classList.toggle('hidden', onboardStep !== 3);
+    if (finish) finish.classList.toggle('hidden', onboardStep !== 3 || !onboardFirstRun);
     const menuBtn = $('onboard-menu');
     if (menuBtn) menuBtn.classList.toggle('hidden', onboardStep !== 3);
     refreshOnboardingLanguage();
@@ -571,7 +609,8 @@ export function createMenuUI({
     const back = $('onboard-back'); if (back) back.textContent = tr('Назад');
     const next = $('onboard-next'); if (next) next.textContent = tr('Далее');
     const finish = $('onboard-finish'); if (finish) finish.textContent = tr('Создать первый мир');
-    const menuBtn = $('onboard-menu'); if (menuBtn) menuBtn.textContent = tr('В главное меню');
+    const menuBtn = $('onboard-menu');
+    if (menuBtn) menuBtn.textContent = onboardFirstRun ? tr('В главное меню') : tr('Готово');
     const langButtons = document.querySelectorAll ? document.querySelectorAll('[data-onboard-lang]') : [];
     for (const b of langButtons) {
       const on = b.getAttribute('data-onboard-lang') === values.language;
@@ -597,8 +636,9 @@ export function createMenuUI({
     if (inv) inv.checked = !!values.invertY;
   }
 
-  function openOnboarding(returnEl = mainmenuEl) {
+  function openOnboarding(returnEl = mainmenuEl, { firstRun = true } = {}) {
     onboardingReturnEl = returnEl || mainmenuEl;
+    onboardFirstRun = !!firstRun;
     onboardStep = 1;
     show(onboardingEl);
     renderOnboarding();
@@ -660,8 +700,9 @@ export function createMenuUI({
       else if (getLanguage() === 'zh') st.textContent = `${s.blocks} 种方块，${s.tiles} 张纹理。已加载 ${s.chunks} 个区块。`;
       else {
         const bl = plural(s.blocks, 'вид блоков', 'вида блоков', 'видов блоков');
+        const tl = plural(s.tiles, 'текстура', 'текстуры', 'текстур');
         const ch = plural(s.chunks, 'чанк', 'чанка', 'чанков');
-        st.textContent = `${s.blocks} ${bl}, ${s.tiles} текстур. ${s.chunks} ${ch} загружено.`;
+        st.textContent = `${s.blocks} ${bl}, ${s.tiles} ${tl}. ${s.chunks} ${ch} загружено.`;
       }
     }
     show(aboutEl);
@@ -675,12 +716,10 @@ export function createMenuUI({
   }
 
   // ---------- Кнопки ----------
-  // «Играть» и «Миры» ведут в один список: сначала выбираем сохранённый мир
+  // «Играть» открывает список сохранённых миров: выбираем существующий мир
   // или создаём новый, и только потом запускается генерация.
   $('mm-play').addEventListener('click', openWorlds);
-  $('mm-worlds').addEventListener('click', openWorlds);
   if ($('mm-gallery')) $('mm-gallery').addEventListener('click', () => openGallery(mainmenuEl));
-  if ($('mm-onboard')) $('mm-onboard').addEventListener('click', () => openOnboarding(mainmenuEl));
   $('mm-settings').addEventListener('click', openSettings);
   $('mm-about').addEventListener('click', openAbout);
   $('worlds-new').addEventListener('click', () => {
@@ -692,6 +731,18 @@ export function createMenuUI({
   if (worldsTrashBtn) worldsTrashBtn.addEventListener('click', () => setTrashView(!trashOpen));
   if ($('versions-back')) $('versions-back').addEventListener('click', openWorlds);
   if ($('trash-clear')) $('trash-clear').addEventListener('click', () => {
+    const clearBtn = $('trash-clear');
+    if (!pendingTrashClear) {
+      clearPendingTrash();
+      pendingTrashClear = true;
+      if (clearBtn) {
+        clearBtn.textContent = tr('Точно очистить корзину?');
+        clearBtn.classList.add('confirm');
+      }
+      pendingTrashTimer = setTimeout(clearPendingTrash, 3000);
+      return;
+    }
+    clearPendingTrash();
     if (typeof onClearTrash === 'function') onClearTrash();
     buildTrash();
     setTrashView(true);
@@ -710,6 +761,10 @@ export function createMenuUI({
 
   $('st-back').addEventListener('click', () => { clearResetProgressConfirm(); show(onSettingsBackTarget()); });
   $('about-back').addEventListener('click', () => show(onSettingsBackTarget()));
+  // Обучение теперь живёт внутри «Об игре» — и в главном меню, и в паузе.
+  if ($('about-tutorial')) $('about-tutorial').addEventListener('click', () => {
+    openOnboarding(aboutEl, { firstRun: false });
+  });
 
   $('st-reset').addEventListener('click', () => {
     clearResetProgressConfirm();
