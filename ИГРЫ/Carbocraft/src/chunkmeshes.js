@@ -1,9 +1,9 @@
 // Меши чанков: сборка геометрии (с AO и светом факелов) в сцену Three.
 
 import * as THREE from 'three';
-import { CHUNK } from './world.js';
-import { buildChunkGeometry } from './mesher.js';
-import { fillLight } from './water.js';
+import { CHUNK } from './world.js?v=1222a';
+import { buildChunkGeometry } from './mesher.js?v=1222a';
+import { fillLight } from './water.js?v=1222a';
 
 // Материал, который писал бы в буфер теней от прозрачных объектов, дороже
 // всего остального в кадре. Растения и решётка тени не дают намеренно.

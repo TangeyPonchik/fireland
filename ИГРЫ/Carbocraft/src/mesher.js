@@ -1,10 +1,10 @@
 import * as THREE from 'three';
-import { CHUNK, HEIGHT } from './world.js';
+import { CHUNK, HEIGHT } from './world.js?v=1222a';
 import {
   B, BLOCKS, isLiquid, isPlant, isTransparent, isGlass, tileFor, shades, lightOf,
   shapeOf, occludes, isDoor, isDoorTop, doorHitAbox, shapeBoxes, collisionBoxes,
   DIRS_WALL,
-} from './blocks.js';
+} from './blocks.js?v=1222a';
 
 // Грани куба. n — нормаль, face — имя тайла (top/side/bottom), corners — 4 угла
 // в порядке обхода против часовой стрелки при взгляде снаружи, shade —

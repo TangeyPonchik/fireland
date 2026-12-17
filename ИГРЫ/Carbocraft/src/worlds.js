@@ -3,8 +3,15 @@
 // отдельно в `carbocraft2:edits:<storageId>`; для старых миров storageId равен
 // seed, поэтому существующие сохранения продолжают открываться.
 
+// Хранилище (IndexedDB с синхронным кэшем, см. storage.js). Функции реестра
+// принимают его параметром, чтобы в тестах можно было подставить заглушку.
+import { storage as defaultStorage } from './storage.js?v=1222a';
+
 export const WORLDS_KEY = 'carbocraft3:worlds:v1';
+export const TRASH_KEY = 'carbocraft3:trash:v1';
 export const EDITS_PREFIX = 'carbocraft2:edits:';
+export const META_PREFIX = 'carbocraft2:meta:';
+export const VERSIONS_PREFIX = 'carbocraft3:versions:';
 
 const pad2 = (n) => String(n).padStart(2, '0');
 
@@ -32,10 +39,13 @@ function normalizeWorld(raw) {
     updatedAt: Number.isFinite(Number(raw.updatedAt)) ? Number(raw.updatedAt) : createdAt,
     lastPlayedAt: Number.isFinite(Number(raw.lastPlayedAt)) ? Number(raw.lastPlayedAt) : 0,
     legacy: raw.legacy === true,
+    // Состояние игрока (позиция, камера, слот, время, полёт). Старые записи
+    // без него открываются как раньше — со спавном по умолчанию.
+    player: raw.player && typeof raw.player === 'object' ? raw.player : null,
   };
 }
 
-export function loadWorlds(storage = globalThis.localStorage) {
+export function loadWorlds(storage = defaultStorage) {
   try {
     const raw = storage.getItem(WORLDS_KEY);
     const parsed = raw ? JSON.parse(raw) : [];
@@ -55,7 +65,7 @@ export function loadWorlds(storage = globalThis.localStorage) {
   }
 }
 
-export function saveWorlds(worlds, storage = globalThis.localStorage) {
+export function saveWorlds(worlds, storage = defaultStorage) {
   try {
     storage.setItem(WORLDS_KEY, JSON.stringify(worlds));
     return true;
@@ -85,7 +95,7 @@ function hasLegacyEdits(raw) {
 // каждая непустая запись `carbocraft2:edits:<seed>` становится отдельным
 // миром. Время создания старого мира нигде не хранилось, поэтому берём момент
 // миграции — иначе название не будет датой/временем, как требуется в списке.
-export function migrateLegacyWorlds(storage = globalThis.localStorage, now = Date.now()) {
+export function migrateLegacyWorlds(storage = defaultStorage, now = Date.now()) {
   const existing = loadWorlds(storage);
   if (existing.length) return existing;
   const keys = [];
@@ -119,7 +129,7 @@ export function migrateLegacyWorlds(storage = globalThis.localStorage, now = Dat
   return worlds;
 }
 
-export function getWorldRecord(id, storage = globalThis.localStorage) {
+export function getWorldRecord(id, storage = defaultStorage) {
   return loadWorlds(storage).find((w) => w.id === id) || null;
 }
 
@@ -138,13 +148,17 @@ export function makeWorldId(now = Date.now(), random = Math.random) {
 }
 
 export function createWorldRecord(seed, {
-  storage = globalThis.localStorage,
+  storage = defaultStorage,
   now = Date.now(),
   random = Math.random,
 } = {}) {
   const worlds = loadWorlds(storage);
+  const trash = loadTrash(storage);
   let id = makeWorldId(now, random);
-  while (worlds.some((w) => w.id === id || w.storageId === id)) id = makeWorldId(now + 1, random);
+  while (worlds.some((w) => w.id === id || w.storageId === id) ||
+         trash.some((w) => w.id === id || w.storageId === id)) {
+    id = makeWorldId(now + 1, random);
+  }
   const createdAt = now;
   const record = {
     id,
@@ -163,30 +177,134 @@ export function createWorldRecord(seed, {
 }
 
 export function touchWorldRecord(id, {
-  storage = globalThis.localStorage,
+  storage = defaultStorage,
   now = Date.now(),
   played = true,
+  player = undefined,
 } = {}) {
   const worlds = loadWorlds(storage);
   const w = worlds.find((x) => x.id === id);
   if (!w) return null;
   w.updatedAt = now;
   if (played) w.lastPlayedAt = now;
+  if (player !== undefined) w.player = player;
   saveWorlds(worlds, storage);
   return w;
 }
 
-export function deleteWorldRecord(id, storage = globalThis.localStorage) {
+export function deleteWorldRecord(id, storage = defaultStorage) {
   const worlds = loadWorlds(storage);
   const i = worlds.findIndex((w) => w.id === id);
   if (i < 0) return false;
   const [removed] = worlds.splice(i, 1);
-  try { storage.removeItem(EDITS_PREFIX + removed.storageId); } catch { /* ignore */ }
+  purgeWorldData(removed.storageId, storage);
   saveWorlds(worlds, storage);
   return true;
 }
 
-export function pickWorldSeed(storage = globalThis.localStorage, random = Math.random) {
+function purgeWorldData(storageId, storage) {
+  for (const prefix of [EDITS_PREFIX, META_PREFIX, VERSIONS_PREFIX]) {
+    try { storage.removeItem(prefix + storageId); } catch { /* ignore */ }
+  }
+}
+
+// ---------- Корзина ----------
+// Удаление мира сначала переносит запись в корзину. Правки блоков, метаданные
+// и версии остаются на месте, поэтому мир можно вернуть без потерь.
+export function loadTrash(storage = defaultStorage) {
+  try {
+    const raw = storage.getItem(TRASH_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(parsed)) return [];
+    const out = [];
+    const seen = new Set();
+    for (const item of parsed) {
+      if (!item || typeof item.id !== 'string' || seen.has(item.id)) continue;
+      const w = normalizeWorld(item);
+      if (!w) continue;
+      seen.add(item.id);
+      w.deletedAt = Number.isFinite(Number(item.deletedAt)) ? Number(item.deletedAt) : Date.now();
+      out.push(w);
+    }
+    out.sort((a, b) => b.deletedAt - a.deletedAt);
+    return out;
+  } catch { return []; }
+}
+
+export function saveTrash(items, storage = defaultStorage) {
+  try {
+    storage.setItem(TRASH_KEY, JSON.stringify(items));
+    return true;
+  } catch { return false; }
+}
+
+export function trashWorldRecord(id, { storage = defaultStorage, now = Date.now() } = {}) {
+  const worlds = loadWorlds(storage);
+  const i = worlds.findIndex((w) => w.id === id);
+  if (i < 0) return null;
+  const [removed] = worlds.splice(i, 1);
+  removed.deletedAt = now;
+  const trash = loadTrash(storage).filter((w) => w.id !== id);
+  trash.unshift(removed);
+  saveWorlds(worlds, storage);
+  saveTrash(trash, storage);
+  return removed;
+}
+
+export function restoreWorldRecord(id, { storage = defaultStorage, now = Date.now() } = {}) {
+  const trash = loadTrash(storage);
+  const i = trash.findIndex((w) => w.id === id);
+  if (i < 0) return null;
+  const [rec] = trash.splice(i, 1);
+  delete rec.deletedAt;
+  const worlds = loadWorlds(storage);
+  if (worlds.some((w) => w.id === rec.id)) return null;
+  // Если за время отсутствия появился мир с тем же именем, даём суффикс.
+  rec.name = uniqueName(rec.name, worlds);
+  rec.lastPlayedAt = now;
+  worlds.push(rec);
+  worlds.sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id));
+  saveWorlds(worlds, storage);
+  saveTrash(trash, storage);
+  return rec;
+}
+
+export function purgeWorldRecord(id, storage = defaultStorage) {
+  const trash = loadTrash(storage);
+  const rec = trash.find((w) => w.id === id);
+  if (!rec) return false;
+  purgeWorldData(rec.storageId, storage);
+  saveTrash(trash.filter((w) => w.id !== id), storage);
+  return true;
+}
+
+export function clearTrash(storage = defaultStorage) {
+  const trash = loadTrash(storage);
+  for (const rec of trash) purgeWorldData(rec.storageId, storage);
+  try { storage.removeItem(TRASH_KEY); } catch { /* ignore */ }
+  return trash.length;
+}
+
+// Полный сброс игрового прогресса: миры, правки, метаданные, версии, корзина
+// и галерея фото. Настройки (язык, графика, доступность) не затрагиваются.
+export function resetAllProgressData(storage = defaultStorage) {
+  const exact = new Set([WORLDS_KEY, TRASH_KEY, 'carbocraft3:gallery:v1']);
+  const prefixes = [EDITS_PREFIX, META_PREFIX, VERSIONS_PREFIX];
+  const remove = [];
+  try {
+    for (let i = 0; i < storage.length; i++) {
+      const key = storage.key(i);
+      if (typeof key !== 'string') continue;
+      if (exact.has(key) || prefixes.some((p) => key.startsWith(p))) remove.push(key);
+    }
+  } catch { return 0; }
+  for (const key of remove) {
+    try { storage.removeItem(key); } catch { /* ignore */ }
+  }
+  return remove.length;
+}
+
+export function pickWorldSeed(storage = defaultStorage, random = Math.random) {
   const used = new Set(loadWorlds(storage).map((w) => w.seed));
   for (let i = 0; i < 32; i++) {
     const seed = 1 + Math.floor(random() * 999999999);

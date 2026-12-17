@@ -27,10 +27,14 @@ const IDS = [
   'crosshair', 'stats', 'lock-hint', 'hotbar-wrap', 'item-name', 'hotbar',
   'mainmenu', 'mm-play', 'mm-worlds', 'mm-settings', 'mm-about', 'mm-version',
   'worlds', 'worlds-list', 'worlds-new', 'worlds-back',
+  'worlds-trash', 'trash-panel', 'trash-list', 'versions', 'versions-list', 'versions-back', 'versions-world-name',
   'settings', 'settings-tabs', 'settings-body', 'st-back', 'st-reset',
   'about', 'about-back', 'about-seed', 'about-stats',
-  'pause', 'btn-resume', 'btn-save', 'btn-pause-settings', 'btn-pause-about', 'btn-exit-main', 'btn-restart',
+  'pause', 'btn-resume', 'btn-save', 'btn-photo', 'btn-pause-settings', 'btn-pause-about', 'btn-exit-main', 'btn-restart',
   'inventory', 'inv-grid', 'loading', 'ld-msg', 'ld-bar', 'ld-pct', 'err',
+  'build-toolbar', 'tool-hint', 'btn-undo', 'btn-redo', 'btn-fill', 'btn-brush', 'btn-region',
+  'btn-symmetry', 'btn-copy', 'btn-paste', 'photo-bar', 'photo-controls', 'photo-hint',
+  'btn-photo-export', 'btn-photo-exit', 'lightning-flash',
 ];
 
 class El {
@@ -124,7 +128,8 @@ for (const id of IDS) {
   const el = new El('div');
   el.id = id;
   // Экраны по умолчанию скрыты (как в index.html с классом hidden), кроме меню
-  if (['worlds', 'settings', 'about', 'pause', 'inventory', 'loading'].includes(id)) el.classNames.add('hidden');
+  if (['worlds', 'settings', 'about', 'pause', 'inventory', 'loading', 'versions', 'trash-panel',
+    'photo-bar', 'build-toolbar'].includes(id)) el.classNames.add('hidden');
   byId.set(id, el);
   body.appendChild(el);
 }
@@ -242,7 +247,7 @@ try {
   const row = byId.get('worlds-list').children[0];
   check('список миров показывает название созданного мира',
     !!row && row.children[0] && row.children[0].children[0].textContent === created.name);
-  const del = row.children[1].children[1];
+  const del = row.children[1].children.find((b) => String(b.className).includes('world-delete'));
   del.dispatch('click');
   check('удаление мира требует подтверждения', del.textContent === 'Удалить?' && cfg.worlds.length === 1);
   del.dispatch('click');

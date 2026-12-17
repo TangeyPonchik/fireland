@@ -1,27 +1,46 @@
 import * as THREE from 'three';
-import { World, CHUNK, HEIGHT, WATER_LEVEL } from './world.js';
+import { World, CHUNK, HEIGHT, WATER_LEVEL } from './world.js?v=1222a';
 import {
   B, BLOCKS, PLACEABLE, HOTBAR_ITEMS, HOTBAR_SIZE, GROUPS, isSolid, isPlant, isLiquid,
   iconTile, shapeOf, hardnessOf, groupOf, isDoor, isDoorTop, isBed, selectionBox, occludes, shapeBoxes,
-} from './blocks.js';
-import { buildAtlas, TILES } from './textures.js';
-import { WaterSim } from './water.js';
-import { createAtlasTexture, createMaterials, createSky, PostFX, setAnisotropy } from './materials.js';
-import { chunkMeshesFor, disposeChunkMeshes } from './chunkmeshes.js';
-import { Player } from './player.js';
-import { createMenuUI } from './menu.js';
+} from './blocks.js?v=1222a';
+import { buildAtlas, TILES } from './textures.js?v=1222a';
+import { WaterSim } from './water.js?v=1222a';
+import { createAtlasTexture, createMaterials, createSky, PostFX, setAnisotropy } from './materials.js?v=1222a';
+import { chunkMeshesFor, disposeChunkMeshes } from './chunkmeshes.js?v=1222a';
+import { Player } from './player.js?v=1222a';
+import { createMenuUI } from './menu.js?v=1222a';
 import {
   save as saveSettings, effectsForQuality, qualityPreset,
-} from './settings.js';
+} from './settings.js?v=1222a';
+import { storage } from './storage.js?v=1222a';
 import {
   loadWorlds, migrateLegacyWorlds, getWorldRecord, createWorldRecord,
-  deleteWorldRecord, touchWorldRecord, pickWorldSeed,
-} from './worlds.js';
-import { BreakProgress, BreakParticles } from './breaking.js';
+  touchWorldRecord, pickWorldSeed, trashWorldRecord, restoreWorldRecord, purgeWorldRecord, loadTrash, clearTrash,
+  resetAllProgressData,
+} from './worlds.js?v=1222a';
+import {
+  tr, tf, setLanguage, translateDom, getLanguage,
+} from './i18n.js?v=1222a';
+import {
+  capturePlayerState, normalizePlayerState, applyPlayerState, isSafePlayerPosition,
+} from './playerstate.js?v=1222a';
+import { WeatherSystem, morningFogAt } from './weather.js?v=1222a';
+import { biomeAt } from './noise.js?v=1222a';
+import { EditHistory } from './history.js?v=1222a';
+import {
+  brushPlan, floodFillPlan, copyRegion, pastePlan, applyPlan, expandSymmetry,
+  NEXT_SYMMETRY, normalizeSymmetry, MAX_FILL_CELLS, MAX_REGION_CELLS,
+} from './buildtools.js?v=1222a';
+import { restoreVersion, deleteVersion, createManualVersion } from './versions.js?v=1222a';
+import {
+  addGalleryPhoto, loadGallery, deleteGalleryPhoto, clearGallery,
+} from './gallery.js?v=1222a';
+import { BreakProgress, BreakParticles } from './breaking.js?v=1222a';
 import {
   createSharedUniforms, createWaterUniforms,
   applyBlockShaders, applyWaterShaders, updateShaders,
-} from './shaders.js';
+} from './shaders.js?v=1222a';
 
 // ---------- Конфиг ----------
 const params = new URLSearchParams(location.search);
@@ -35,6 +54,7 @@ migrateLegacyWorlds();
 let activeWorld = requestedWorldId ? getWorldRecord(requestedWorldId) : null;
 const SEED = activeWorld ? activeWorld.seed : (querySeed || DEFAULT_SEED);
 const SAVE_EVERY = 5000;
+const ONBOARDED_KEY = 'carbocraft3:onboarded:v1';
 // Шаг привязки солнца к сетке теней, в текселях карты. Чем больше, тем реже
 // пересчитывается shadow map при движении и тем ровнее FPS.
 const SHADOW_ANCHOR_TEXELS = 8;
@@ -156,6 +176,9 @@ const loadedEdits = activeWorld ? world.loadEdits() : 0;
 if (world.droppedEdits) console.warn(`Carbocraft: отброшено ${world.droppedEdits} битых правок мира`);
 const player = new Player(world, camera);
 const waterSim = new WaterSim(world);
+const history = new EditHistory({ limit: 100 });
+world.onEdit = (change) => history.record(change);
+const weather = new WeatherSystem((SEED ^ 0x9e3779b9) >>> 0);
 
 const post = new PostFX(renderer);
 
@@ -197,12 +220,16 @@ const hotbarSlots = HOTBAR_ITEMS.slice();
 let dragBlockId = null;
 let activeSlot = 0;
 
+function blockName(id) {
+  return tr((BLOCKS[id] || BLOCKS[B.GRASS]).name);
+}
+
 function buildHotbar() {
   hotbarEl.innerHTML = '';
   hotbarSlots.forEach((id, i) => {
     const slot = document.createElement('div');
     slot.className = 'slot' + (i === activeSlot ? ' active' : '');
-    slot.title = BLOCKS[id].name;
+    slot.title = blockName(id);
 
     const num = document.createElement('div');
     num.className = 'num';
@@ -211,7 +238,7 @@ function buildHotbar() {
 
     const img = document.createElement('img');
     img.src = iconUrl(id);
-    img.alt = BLOCKS[id].name;
+    img.alt = blockName(id);
     slot.appendChild(img);
 
     slot.addEventListener('mouseup', (e) => {
@@ -232,7 +259,7 @@ function buildHotbar() {
 let itemNameTimer = 0;
 function showItemName() {
   if (!showItemNameEnabled) return;
-  const name = BLOCKS[selectedBlockId()].name;
+  const name = blockName(selectedBlockId());
   itemNameEl.textContent = name;
   itemNameEl.classList.add('show');
   clearTimeout(itemNameTimer);
@@ -304,23 +331,45 @@ function selectSlot(slotIndex) {
 // дверь не найти. Группы и порядок см. GROUPS/groupOf в blocks.js.
 let invGroup = GROUPS[0].id;
 let invTabsEl = null;
+let invSearchEl = null;
+let invSearch = '';
+const INVENTORY_TOOLS_TAB = { id: '__tools', title: 'Инструменты' };
 
 function buildInventory() {
   if (!invGrid) return;
+  const parent = invGrid.parentElement;
   if (!invTabsEl) {
     invTabsEl = document.createElement('div');
     invTabsEl.id = 'inv-tabs';
     invTabsEl.className = 'tabs inv-tabs';
-    invGrid.parentElement.insertBefore(invTabsEl, invGrid);
+    parent.insertBefore(invTabsEl, invGrid);
   }
+  if (!invSearchEl) {
+    invSearchEl = document.createElement('input');
+    invSearchEl.type = 'search';
+    invSearchEl.id = 'inv-search';
+    invSearchEl.className = 'inv-search';
+    invSearchEl.setAttribute('data-i18n-skip', '');
+    invSearchEl.addEventListener('mousedown', (e) => e.stopPropagation());
+    invSearchEl.addEventListener('input', () => {
+      invSearch = invSearchEl.value || '';
+      buildInventory();
+    });
+    parent.insertBefore(invSearchEl, invTabsEl);
+  }
+  invSearchEl.placeholder = tr('Поиск блока…');
+  if (invSearchEl.value !== invSearch) invSearchEl.value = invSearch;
   invTabsEl.innerHTML = '';
-  for (const g of GROUPS) {
+  for (const g of [...GROUPS, INVENTORY_TOOLS_TAB]) {
     const t = document.createElement('div');
-    t.className = 'tab' + (g.id === invGroup ? ' active' : '');
-    t.textContent = g.title;
+    t.className = 'tab' + (g.id === invGroup ? ' active' : '') + (g.id === '__tools' ? ' tools-tab' : '');
+    t.textContent = g.id === '__tools' ? tr('Инструменты строителя') : tr(g.title);
+    if (g.id === '__tools') t.title = tr('Последняя вкладка: заливка, кисть, регион, симметрия, Undo/Redo и пипетка');
     t.addEventListener('mousedown', (e) => e.stopPropagation());
     t.addEventListener('click', (e) => {
       e.stopPropagation();
+      invSearch = '';
+      invSearchEl.value = '';
       invGroup = g.id;
       buildInventory();
     });
@@ -328,21 +377,30 @@ function buildInventory() {
   }
 
   invGrid.innerHTML = '';
-  const items = PLACEABLE.filter((id) => groupOf(id) === invGroup);
+  const query = invSearch.trim().toLowerCase();
+  const showTools = invGroup === '__tools' && !query;
+  invGrid.classList.toggle('builder-mode', showTools);
+  if (showTools) {
+    renderBuilderPanel(invGrid);
+    return;
+  }
+  let items;
+  if (query) items = PLACEABLE.filter((id) => blockName(id).toLowerCase().includes(query));
+  else items = PLACEABLE.filter((id) => groupOf(id) === invGroup);
   for (const id of items) {
     const cell = document.createElement('div');
     const inSlider = hotbarSlots.indexOf(id);
     cell.className = 'inv-cell' + (inSlider >= 0 ? ' in-hotbar' : '');
-    cell.title = BLOCKS[id].name;
+    cell.title = blockName(id);
 
     const img = document.createElement('img');
     img.src = iconUrl(id);
-    img.alt = BLOCKS[id].name;
+    img.alt = blockName(id);
     cell.appendChild(img);
 
     const tip = document.createElement('div');
     tip.className = 'inv-tip';
-    tip.textContent = BLOCKS[id].name;
+    tip.textContent = blockName(id);
     cell.appendChild(tip);
 
     cell.addEventListener('mousedown', (e) => {
@@ -365,13 +423,18 @@ function buildInventory() {
   if (!items.length) {
     const empty = document.createElement('div');
     empty.className = 'inv-empty';
-    empty.textContent = 'в этой вкладке пока пусто';
+    empty.textContent = query ? tr('Ничего не найдено') : (getLanguage() === 'en' ? 'this tab is empty'
+      : getLanguage() === 'zh' ? '此分类为空' : 'в этой вкладке пока пусто');
     invGrid.appendChild(empty);
   }
 }
 
 function showInventory() {
   inventoryOpen = true;
+  // Поиск не должен «прятать» вкладку инструментов при следующем открытии.
+  invSearch = '';
+  // Если игрок уже выбрал инструмент, открываем сразу его вкладку.
+  if (toolMode !== 'build') invGroup = '__tools';
   buildInventory();
   invEl.classList.remove('hidden');
   document.body.classList.add('inv-open');
@@ -404,9 +467,9 @@ invEl.addEventListener('click', (e) => { if (e.target === invEl) hideInventory()
 // ---------- Чанки ----------
 const chunkQueue = [];
 
-function updateQueue() {
-  const pcx = Math.floor(player.pos.x / CHUNK);
-  const pcz = Math.floor(player.pos.z / CHUNK);
+function updateQueue(center = player.pos) {
+  const pcx = Math.floor(center.x / CHUNK);
+  const pcz = Math.floor(center.z / CHUNK);
   const genRadius = viewRadius + 1;
   const wanted = [];
   for (let dz = -genRadius; dz <= genRadius; dz++) {
@@ -437,7 +500,7 @@ const MESH_BACKLOG = 24;
 const MESH_BACKLOG_BUDGET = 12;
 let meshMsAvg = 0;
 
-function processQueue() {
+function processQueue(center = player.pos) {
   const t0 = performance.now();
   let changed = false;
 
@@ -464,8 +527,8 @@ function processQueue() {
   if (take) chunkQueue.splice(0, take);
 
   // Перегенерация изменённых чанков в рамках остатка бюджета.
-  const pcx = Math.floor(player.pos.x / CHUNK);
-  const pcz = Math.floor(player.pos.z / CHUNK);
+  const pcx = Math.floor(center.x / CHUNK);
+  const pcz = Math.floor(center.z / CHUNK);
   for (const [, c] of world.chunks) {
     if (!c.dirty) continue;
     if (!canBuild()) break;
@@ -566,6 +629,282 @@ const highlight = new THREE.LineSegments(
 highlight.visible = false;
 scene.add(highlight);
 
+// ---------- Инструменты строителя ----------
+// Рамка выделенного региона (A → B). Толщина линии не зависит от масштаба.
+const regionBox = new THREE.LineSegments(
+  new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1)),
+  new THREE.LineBasicMaterial({ color: 0x59d7ff, transparent: true, opacity: 0.95, depthTest: false })
+);
+regionBox.visible = false;
+regionBox.renderOrder = 9;
+scene.add(regionBox);
+
+let toolMode = 'build';          // build | fill | brush | region | paste | pick
+let brushRadius = 1;             // 1..5 (сторона 1,3,5,7,9)
+let symmetry = 'off';            // off | x | z | xz
+let regionA = null;
+let regionB = null;
+let regionClipboard = null;
+let photoMode = false;
+
+function updateRegionBox() {
+  if (!regionA) { regionBox.visible = false; return; }
+  regionBox.visible = true;
+  if (!regionB) {
+    regionBox.position.set(regionA.x + 0.5, regionA.y + 0.5, regionA.z + 0.5);
+    regionBox.scale.set(0.18, 0.18, 0.18);
+    return;
+  }
+  const minX = Math.min(regionA.x, regionB.x), minY = Math.min(regionA.y, regionB.y), minZ = Math.min(regionA.z, regionB.z);
+  const maxX = Math.max(regionA.x, regionB.x), maxY = Math.max(regionA.y, regionB.y), maxZ = Math.max(regionA.z, regionB.z);
+  regionBox.position.set((minX + maxX + 1) / 2, (minY + maxY + 1) / 2, (minZ + maxZ + 1) / 2);
+  regionBox.scale.set(maxX - minX + 1.004, maxY - minY + 1.004, maxZ - minZ + 1.004);
+}
+
+function toolHintText() {
+  if (toolMode === 'fill' || toolMode === 'brush') return tr('ЛКМ — применить · ПКМ — выйти · Esc — к режиму сборки');
+  if (toolMode === 'region') return tr('ЛКМ — угол A, затем угол B · C — копировать · V — вставить');
+  if (toolMode === 'paste') return tr('ЛКМ — поставить скопированный регион · Esc — отмена');
+  if (toolMode === 'pick') return tr('ЛКМ — взять блок под прицелом · ПКМ — выйти');
+  return '';
+}
+
+function updateToolUI() {
+  updateRegionBox();
+}
+
+function setToolMode(mode) {
+  toolMode = ['build', 'fill', 'brush', 'region', 'paste', 'pick'].includes(mode) ? mode : 'build';
+  if (toolMode === 'paste' && !regionClipboard) {
+    toolMode = 'build';
+    flashHint(tr('Буфер региона пуст'));
+  }
+  if (toolMode === 'region' && !(regionA && !regionB)) { regionA = null; regionB = null; }
+  mouseLeftDown = false;
+  breakProg.reset();
+  updateToolUI();
+  // Плавающей панели больше нет, поэтому о выбранном режиме сообщает
+  // короткая подсказка вверху экрана.
+  flashHint(toolMode === 'build' ? tr('Режим сборки') : toolHintText());
+}
+
+function cycleBrushRadius() {
+  brushRadius = brushRadius >= 5 ? 1 : brushRadius + 1;
+  updateToolUI();
+  flashHint(tf('Кисть: {n} блок(ов)', { n: brushRadius * brushRadius }));
+}
+
+function cycleSymmetry() {
+  symmetry = NEXT_SYMMETRY[normalizeSymmetry(symmetry)];
+  updateToolUI();
+}
+
+const toolSounds = { last: 0 };
+function afterToolCells(x, y, z, oldId, newId) {
+  waterSim.wake(x, y, z);
+  world.markDirtyAround(x, y, z);
+  renderer.shadowMap.needsUpdate = true;
+}
+
+function toolApply(label, cells, hintText) {
+  let applied = 0;
+  history.run(label, () => {
+    applied = applyPlan(world, cells, afterToolCells);
+  });
+  updateToolUI();
+  if (hintText) flashHint(hintText(applied));
+  return applied;
+}
+
+function applyHistoryCell(cell, state) {
+  world.setBlock(cell.x, cell.y, cell.z, state.id);
+  // setMeta всегда вызываем явно: setBlock сбрасывает поворот в 0.
+  world.setMeta(cell.x, cell.y, cell.z, state.meta & 7);
+  afterToolCells(cell.x, cell.y, cell.z);
+}
+
+function undoLast() {
+  const entry = history.undo(applyHistoryCell);
+  updateToolUI();
+  flashHint(entry ? tf('Отменено: {label}', { label: tr(entry.label) }) : tr('Нечего отменять'));
+  if (inventoryOpen && invGroup === '__tools') buildInventory();
+}
+
+function redoLast() {
+  const entry = history.redo(applyHistoryCell);
+  updateToolUI();
+  flashHint(entry ? tf('Повторено: {label}', { label: tr(entry.label) }) : tr('Нечего повторять'));
+  if (inventoryOpen && invGroup === '__tools') buildInventory();
+}
+
+function copySelectedRegion() {
+  if (!regionA || !regionB) { flashHint(tr('Нет выделенного региона')); return false; }
+  const clip = copyRegion(world, regionA, regionB, { maxCells: MAX_REGION_CELLS });
+  if (!clip) { flashHint(tf('Регион слишком большой (максимум {n} блоков)', { n: MAX_REGION_CELLS })); return false; }
+  regionClipboard = clip;
+  updateToolUI();
+  flashHint(tf('Регион скопирован: {n} блоков', { n: clip.total }));
+  if (inventoryOpen && invGroup === '__tools') buildInventory();
+  return true;
+}
+
+function selectRegionCorner(hit) {
+  const p = { x: hit.x, y: hit.y, z: hit.z };
+  if (!regionA || (regionA && regionB)) { regionA = p; regionB = null; }
+  else regionB = p;
+  updateToolUI();
+  if (inventoryOpen && invGroup === '__tools') buildInventory();
+}
+
+function handleToolClick(hit) {
+  if (toolMode === 'build' || photoMode) return false;
+  if (toolMode === 'region') {
+    if (hit) selectRegionCorner(hit);
+    return true;
+  }
+  if (!hit) return true;
+  const origin = { x: Math.floor(player.pos.x), y: Math.floor(player.pos.y), z: Math.floor(player.pos.z) };
+  const id = selectedBlockId();
+  if (toolMode === 'pick') {
+    setToolMode('build');
+    pickBlockFromHit(hit);
+    return true;
+  }
+  if (toolMode === 'fill') {
+    const plan = floodFillPlan(world, hit, id, { limit: MAX_FILL_CELLS });
+    const cells = symmetry === 'off' ? plan : expandSymmetry(plan, origin, symmetry);
+    toolApply('Заливка', cells, (n) => tf('Залито блоков: {n}', { n }));
+    return true;
+  }
+  if (toolMode === 'brush') {
+    const plan = brushPlan({ x: hit.x, y: hit.y, z: hit.z }, brushRadius, id);
+    const cells = symmetry === 'off' ? plan : expandSymmetry(plan, origin, symmetry);
+    toolApply('Кисть', cells, (n) => tf('Кисть: {n} блок(ов)', { n }));
+    return true;
+  }
+  if (toolMode === 'paste') {
+    if (!regionClipboard || !hit.face) return true;
+    const target = { x: hit.x + hit.face[0], y: hit.y + hit.face[1], z: hit.z + hit.face[2] };
+    const plan = pastePlan(regionClipboard, target, symmetry, target);
+    toolApply('Вставка региона', plan, (n) => tf('Регион вставлен: {n} блоков', { n }));
+    return true;
+  }
+  return false;
+}
+
+function pickBlockFromHit(hit) {
+  if (!hit || !PLACEABLE.includes(hit.id)) {
+    flashHint(tr('Этот блок нельзя выбрать'));
+    return false;
+  }
+  hotbarSlots[activeSlot] = hit.id;
+  buildHotbar();
+  buildInventory();
+  showItemName();
+  flashHint(tf('Выбран блок: {name}', { name: blockName(hit.id) }));
+  return true;
+}
+
+// Последняя вкладка инвентаря — «Инструменты». Плавающей панели в HUD нет:
+// игрок открывает E, выбирает режим, и инвентарь закрывается для работы.
+function renderBuilderPanel(container) {
+  const panel = document.createElement('div');
+  panel.className = 'builder-panel';
+  const addSection = (title) => {
+    const sec = document.createElement('div');
+    sec.className = 'builder-section';
+    const h = document.createElement('div');
+    h.className = 'builder-title';
+    h.textContent = tr(title);
+    sec.appendChild(h);
+    const row = document.createElement('div');
+    row.className = 'builder-row';
+    sec.appendChild(row);
+    panel.appendChild(sec);
+    return { sec, row };
+  };
+  const addBtn = (row, label, opts = {}) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'tool-btn' + (opts.active ? ' active' : '');
+    btn.textContent = label;
+    btn.disabled = !!opts.disabled;
+    if (opts.title) btn.title = opts.title;
+    btn.addEventListener('mousedown', (e) => e.stopPropagation());
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      opts.onClick();
+    });
+    row.appendChild(btn);
+    return btn;
+  };
+
+  const historySec = addSection('История инструментов');
+  addBtn(historySec.row, tr('Отменить'), {
+    disabled: !history.canUndo, title: 'Ctrl+Z', onClick: undoLast,
+  });
+  addBtn(historySec.row, tr('Повторить'), {
+    disabled: !history.canRedo, title: 'Ctrl+Y', onClick: redoLast,
+  });
+  const histNote = document.createElement('div');
+  histNote.className = 'builder-note';
+  histNote.textContent = tr('Undo/Redo отменяет только операции инструментов: заливку, кисть, вставку региона. Обычное ломание и установка блоков не отменяются.');
+  historySec.sec.appendChild(histNote);
+
+  const modesSec = addSection('Режим инструмента');
+  const chooseMode = (mode) => {
+    const next = toolMode === mode ? 'build' : mode;
+    setToolMode(next);
+    hideInventory();
+  };
+  const modeLabel = { build: tr('Сборка'), fill: tr('Заливка'), brush: tr('Кисть'), region: tr('Регион'), paste: tr('Вставить'), pick: tr('Пипетка') };
+  for (const mode of ['build', 'fill', 'brush', 'region', 'paste', 'pick']) {
+    addBtn(modesSec.row, modeLabel[mode], {
+      active: toolMode === mode,
+      disabled: mode === 'paste' && !regionClipboard,
+      title: mode === 'pick' ? 'ЛКМ / СКМ' : undefined,
+      onClick: () => chooseMode(mode),
+    });
+  }
+  addBtn(modesSec.row, tf('Размер кисти: {n}', { n: brushRadius }), {
+    onClick: () => { cycleBrushRadius(); if (inventoryOpen) buildInventory(); },
+  });
+  const hint = document.createElement('div');
+  hint.className = 'builder-note';
+  hint.textContent = toolHintText() || tr('Выберите режим: после выбора инвентарь закроется, и инструмент будет работать по ЛКМ. ПКМ или Esc возвращают к сборке.');
+  modesSec.sec.appendChild(hint);
+
+  const regionSec = addSection('Регион и симметрия');
+  addBtn(regionSec.row, tr('Выделить регион'), {
+    active: toolMode === 'region',
+    onClick: () => chooseMode('region'),
+  });
+  addBtn(regionSec.row, tr('Скопировать регион'), {
+    disabled: !(regionA && regionB),
+    title: 'C',
+    onClick: () => { copySelectedRegion(); },
+  });
+  const symLabel = symmetry === 'off' ? 'выкл' : symmetry.toUpperCase();
+  addBtn(regionSec.row, tr(`Симметрия: ${symLabel}`), {
+    active: symmetry !== 'off',
+    title: 'M',
+    onClick: () => { cycleSymmetry(); flashHint(tr(`Симметрия: ${symmetry === 'off' ? 'выкл' : symmetry.toUpperCase()}`)); if (inventoryOpen) buildInventory(); },
+  });
+  const regionNote = document.createElement('div');
+  regionNote.className = 'builder-note';
+  regionNote.textContent = regionA
+    ? (regionB
+      ? tf('Регион выбран: {n} блоков. Нажмите «Скопировать регион», затем «Вставить» и укажите место в мире.', {
+        n: (Math.abs(regionA.x - regionB.x) + 1) * (Math.abs(regionA.y - regionB.y) + 1) * (Math.abs(regionA.z - regionB.z) + 1),
+      })
+      : tr('Угол A выбран. Вернитесь в игру и кликните ЛКМ по второму углу B.'))
+    : tr('Горячие клавиши: R — регион, C — копировать, V — вставить, M — симметрия, F — заливка, B — кисть. СКМ — пипетка.');
+  regionSec.sec.appendChild(regionNote);
+
+  container.appendChild(panel);
+}
+
 // ---------- Ломание с удержанием ЛКМ ----------
 const breakProg = new BreakProgress();
 const particles = new BreakParticles(160);
@@ -592,6 +931,143 @@ ring.renderOrder = 10;
 scene.add(ring);
 // Кольцо должно всегда смотреть на камеру: это плоский ring на плоскости
 // XY, повёрнутый по камере каждый кадр.
+
+// ---------- Погода: капли, снежинки, гроза ----------
+const RAIN_COUNT = 650;
+const SNOW_COUNT = 480;
+const rainPositions = new Float32Array(RAIN_COUNT * 2 * 3);
+const rainGeo = new THREE.BufferGeometry();
+rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPositions, 3));
+const rainMat = new THREE.LineBasicMaterial({ color: 0xb8d6f0, transparent: true, opacity: 0, depthWrite: false });
+const rainMesh = new THREE.LineSegments(rainGeo, rainMat);
+rainMesh.frustumCulled = false;
+rainMesh.visible = false;
+scene.add(rainMesh);
+
+const snowPositions = new Float32Array(SNOW_COUNT * 3);
+const snowGeo = new THREE.BufferGeometry();
+snowGeo.setAttribute('position', new THREE.BufferAttribute(snowPositions, 3));
+const snowMat = new THREE.PointsMaterial({ color: 0xffffff, size: 0.13, transparent: true, opacity: 0, depthWrite: false, sizeAttenuation: true });
+const snowPoints = new THREE.Points(snowGeo, snowMat);
+snowPoints.frustumCulled = false;
+snowPoints.visible = false;
+scene.add(snowPoints);
+
+const rainDrops = [];
+const snowFlakes = [];
+let weatherParticlesSeeded = false;
+
+function seedWeatherParticles(center) {
+  rainDrops.length = 0;
+  snowFlakes.length = 0;
+  for (let i = 0; i < RAIN_COUNT; i++) {
+    rainDrops.push({
+      x: center.x + (Math.random() - 0.5) * 44,
+      y: center.y - 10 + Math.random() * 30,
+      z: center.z + (Math.random() - 0.5) * 44,
+      speed: 22 + Math.random() * 12,
+      len: 0.45 + Math.random() * 0.45,
+    });
+  }
+  for (let i = 0; i < SNOW_COUNT; i++) {
+    snowFlakes.push({
+      x: center.x + (Math.random() - 0.5) * 42,
+      y: center.y - 8 + Math.random() * 26,
+      z: center.z + (Math.random() - 0.5) * 42,
+      speed: 1.1 + Math.random() * 1.7,
+      phase: Math.random() * Math.PI * 2,
+    });
+  }
+  weatherParticlesSeeded = true;
+}
+
+function updateWeatherVisuals(dt, center, ws) {
+  if (!weatherParticlesSeeded) seedWeatherParticles(center);
+  const dxc = Math.abs(center.x - (rainDrops[0]?.x ?? center.x));
+  const dzc = Math.abs(center.z - (rainDrops[0]?.z ?? center.z));
+  if (dxc > 80 || dzc > 80) seedWeatherParticles(center);
+  const showRain = (ws.kind === 'rain' || ws.kind === 'thunder') && ws.intensity > 0.02;
+  const showSnow = ws.kind === 'snow' && ws.intensity > 0.02;
+  rainMesh.visible = showRain;
+  snowPoints.visible = showSnow;
+
+  if (showRain) {
+    for (let i = 0; i < RAIN_COUNT; i++) {
+      const d = rainDrops[i];
+      d.y -= d.speed * dt;
+      d.x += 2.6 * dt;
+      if (d.y < center.y - 9 || Math.abs(d.x - center.x) > 30 || Math.abs(d.z - center.z) > 30) {
+        d.x = center.x + (Math.random() - 0.5) * 44;
+        d.y = center.y + 14 + Math.random() * 10;
+        d.z = center.z + (Math.random() - 0.5) * 44;
+      }
+      const k = i * 6;
+      rainPositions[k] = d.x; rainPositions[k + 1] = d.y; rainPositions[k + 2] = d.z;
+      rainPositions[k + 3] = d.x - 0.09; rainPositions[k + 4] = d.y - d.len; rainPositions[k + 5] = d.z + 0.04;
+    }
+    rainGeo.attributes.position.needsUpdate = true;
+    rainMat.opacity = 0.58 * ws.intensity;
+  }
+
+  if (showSnow) {
+    for (let i = 0; i < SNOW_COUNT; i++) {
+      const s = snowFlakes[i];
+      s.y -= s.speed * dt;
+      s.phase += dt * 0.8;
+      s.x += Math.sin(s.phase) * 0.45 * dt;
+      if (s.y < center.y - 8 || Math.abs(s.x - center.x) > 30 || Math.abs(s.z - center.z) > 30) {
+        s.x = center.x + (Math.random() - 0.5) * 42;
+        s.y = center.y + 12 + Math.random() * 10;
+        s.z = center.z + (Math.random() - 0.5) * 42;
+      }
+      const k = i * 3;
+      snowPositions[k] = s.x; snowPositions[k + 1] = s.y; snowPositions[k + 2] = s.z;
+    }
+    snowGeo.attributes.position.needsUpdate = true;
+    snowMat.opacity = 0.88 * ws.intensity;
+  }
+  const flashEl = document.getElementById('lightning-flash');
+  if (flashEl) flashEl.style.opacity = String(Math.min(0.55, ws.flash * 0.5));
+}
+
+function playThunderSound() {
+  const ac = ensureAudio();
+  if (!ac) return;
+  if (ac.state === 'suspended') ac.resume().catch(() => {});
+  const dur = 1.9;
+  const buf = ac.createBuffer(1, Math.floor(ac.sampleRate * dur), ac.sampleRate);
+  const data = buf.getChannelData(0);
+  let last = 0;
+  for (let i = 0; i < data.length; i++) {
+    const t = i / data.length;
+    last = last * 0.985 + (Math.random() * 2 - 1) * 0.015;
+    data[i] = last * (1 - t) * (1 - t) * 5;
+  }
+  const src = ac.createBufferSource();
+  src.buffer = buf;
+  const filter = ac.createBiquadFilter();
+  filter.type = 'lowpass';
+  filter.frequency.value = 180;
+  const gain = ac.createGain();
+  gain.gain.value = 0.45;
+  src.connect(filter).connect(gain).connect(ac.destination);
+  src.start();
+}
+weather.onThunder = playThunderSound;
+
+function currentBiome(px, pz) {
+  const x = Math.floor(px), z = Math.floor(pz);
+  const h = world.continentAt(x, z);
+  return biomeAt(x, z, world.noise, h, WATER_LEVEL);
+}
+
+function weatherLabel(ws) {
+  if (ws.kind === 'rain') return tr('Погода: дождь');
+  if (ws.kind === 'snow') return tr('Погода: снег');
+  if (ws.kind === 'thunder') return tr('Погода: гроза');
+  if (morningFogAt(timeOfDay) > 0.18) return tr('Утро · туман');
+  return tr('Погода: ясно');
+}
 
 // Цвет частиц: средний цвет тайла блока.
 function blockColor(id) {
@@ -939,29 +1415,79 @@ function rotateAt(hit) {
   return true;
 }
 
+// Обычные ломание/установка/поворот в историю строителя не попадают:
+// по решению игрока Undo/Redo отменяет только операции инструментов.
+function doBreakBlock(x, y, z) {
+  return breakBlockAt(x, y, z);
+}
+function doPlaceBlock() {
+  return placeBlock();
+}
+function doRotateAt(hit) {
+  return rotateAt(hit);
+}
+
+function handleBuilderHotkey(e) {
+  const mod = e.ctrlKey || e.metaKey;
+  if (mod && e.code === 'KeyZ') {
+    e.preventDefault();
+    if (e.shiftKey) redoLast(); else undoLast();
+    return true;
+  }
+  if (mod && e.code === 'KeyY') { e.preventDefault(); redoLast(); return true; }
+  if (mod || e.altKey) return false;
+  if (e.code === 'KeyF') { setToolMode(toolMode === 'fill' ? 'build' : 'fill'); return true; }
+  if (e.code === 'KeyB') {
+    if (toolMode === 'brush') cycleBrushRadius(); else setToolMode('brush');
+    return true;
+  }
+  if (e.code === 'KeyR') { setToolMode(toolMode === 'region' ? 'build' : 'region'); return true; }
+  if (e.code === 'KeyM') { cycleSymmetry(); return true; }
+  if (e.code === 'KeyC') { copySelectedRegion(); return true; }
+  if (e.code === 'KeyV') { setToolMode('paste'); return true; }
+  if (e.code === 'KeyQ') { setToolMode(toolMode === 'pick' ? 'build' : 'pick'); return true; }
+  return false;
+}
+
 // ---------- Мышь ----------
 let mouseLeftDown = false;
 let mouseRightHold = 0;
 renderer.domElement.addEventListener('mousedown', (e) => {
   if (!player.enabled || inventoryOpen || player.paused) return;
   ensureAudio();
+  if (e.button === 1) {
+    // Пипетка: средняя кнопка мыши берёт блок под прицелом в активный слот.
+    e.preventDefault();
+    pickBlockFromHit(raycast());
+    return;
+  }
   if (e.button === 0) {
+    const hit = raycast();
+    if (toolMode !== 'build') {
+      // Инструменты работают по клику, без удержания и без автоповтора.
+      handleToolClick(hit);
+      return;
+    }
     mouseLeftDown = true;
     // Мгновенная первая проверка: мгновенно ломаются только «мягкие» блоки.
-    const hit = raycast();
     if (hit) {
       const dur = BreakProgress.duration(hardnessOf(hit.id));
-      if (dur <= 0.06) breakBlockAt(hit.x, hit.y, hit.z);
+      if (dur <= 0.06) doBreakBlock(hit.x, hit.y, hit.z);
     }
   }
   if (e.button === 2) {
     e.preventDefault();
+    if (toolMode !== 'build') {
+      // ПКМ в режиме инструмента возвращает к обычной сборке.
+      setToolMode('build');
+      return;
+    }
     const hit = raycast();
     // Кровать: ПКМ по ней (в темноте) — лечь спать до утра. Кнопка на паузе
     // для этого не нужна и путала: сон должен быть действием в мире.
     if (hit && isBed(hit.id) && trySleep()) return;
-    if (hit && rotateAt(hit)) return;
-    placeBlock();
+    if (hit && doRotateAt(hit)) return;
+    doPlaceBlock();
     mouseRightHold = 0.3; // задержка перед автоповтором ПКМ
   }
 });
@@ -987,6 +1513,8 @@ window.addEventListener('keydown', (e) => {
 
   if (inventoryOpen) return;
 
+  if (handleBuilderHotkey(e)) return;
+
   if (e.code.startsWith('Digit')) {
     const n = Number(e.code.slice(5));
     if (n >= 1 && n <= HOTBAR_SIZE) setHotbar(n - 1);
@@ -1006,13 +1534,13 @@ let sleepFlash = 0;
 function trySleep() {
   // Ночь — когда солнце уже зашло (daylight < 0.35). Днём лежать бессмысленно.
   if (daylight > 0.35) {
-    flashHint('Спать можно только ночью');
+    flashHint(tr('Спать можно только ночью'));
     return true; // клик по кровати обработан, блок не ставим
   }
   timeOfDay = 0.25; // полдень следующего дня
   updateDayNight(true);
   sleepFlash = 1;
-  flashHint('Доброе утро!');
+  flashHint(tr('Доброе утро!'));
   return true;
 }
 
@@ -1045,6 +1573,9 @@ function setLoadProgress(frac, text) {
 
 function startPlaying() {
   pauseEl.classList.add('hidden');
+  photoMode = false;
+  document.body.classList.remove('photo-mode');
+  document.body.classList.add('in-game');
   player.paused = false;
   player.uiOpen = false;
   player.lockedOut = false;
@@ -1060,12 +1591,22 @@ function startPlaying() {
   player.tryLock();
   player.setCursorHidden(true);
   requestAnimationFrame(() => { player.enabled = true; player.tryLock(); });
+  updateToolUI();
+}
+
+function currentPlayerSnapshot() {
+  return capturePlayerState({ player, activeSlot, hotbarSlots, timeOfDay });
 }
 
 function persistCurrentWorld(played = true) {
-  if (!activeWorld) return false;
+  if (!activeWorld || suppressAutoSave) return false;
   const ok = world.saveEdits();
-  touchWorldRecord(activeWorld.id, { now: Date.now(), played });
+  // Состояние игрока пишем в той же записи реестра, что и правки: при
+  // следующем открытии мира позиция, камера, слот, время и полёт вернутся.
+  if (ok) {
+    const updated = touchWorldRecord(activeWorld.id, { now: Date.now(), played, player: currentPlayerSnapshot() });
+    if (updated) activeWorld = updated;
+  }
   return ok;
 }
 
@@ -1082,17 +1623,29 @@ function createNewWorldAndOpen() {
   const seed = pendingQuerySeed !== null ? pendingQuerySeed : pickWorldSeed();
   pendingQuerySeed = null;
   const rec = createWorldRecord(seed);
-  location.href = worldUrl(rec.id, true);
+  // IndexedDB пишется асинхронно: дожидаемся реестра и правок, иначе переход
+  // по ссылке может прервать запись и новый мир не появится в списке.
+  // В localStorage-режиме (фолбэк/тесты) запись синхронна — переходим сразу.
+  if (storage.mode === 'indexeddb') storage.flush().then(() => { location.href = worldUrl(rec.id, true); });
+  else location.href = worldUrl(rec.id, true);
   return rec.id;
 }
 
 function exitToMainMenu() {
   if (activeWorld) persistCurrentWorld(true);
   if (document.pointerLockElement) document.exitPointerLock();
-  location.href = activeWorld ? worldUrl(activeWorld.id, false) : location.pathname;
+  const target = activeWorld ? worldUrl(activeWorld.id, false) : location.pathname;
+  if (storage.mode === 'indexeddb') storage.flush().then(() => { location.href = target; });
+  else location.href = target;
 }
 
 btnResume.addEventListener('click', startPlaying);
+const btnPhotoPause = document.getElementById('btn-photo');
+if (btnPhotoPause) btnPhotoPause.addEventListener('click', enterPhotoMode);
+const btnPhotoExport = document.getElementById('btn-photo-export');
+if (btnPhotoExport) btnPhotoExport.addEventListener('click', exportPhoto);
+const btnPhotoExit = document.getElementById('btn-photo-exit');
+if (btnPhotoExit) btnPhotoExit.addEventListener('click', exitPhotoMode);
 player.onResumeFromPause = () => {
   if (worldStarted && !debugOverlayOpen() && !inventoryOpen) startPlaying();
 };
@@ -1121,20 +1674,23 @@ player.onLockChange = (locked) => {
   hint._t = setTimeout(() => {
     if (document.pointerLockElement === renderer.domElement) return;
     hint.textContent = player.rawFallback
-      ? 'Мышь не захвачена браузером — обзор работает мышью без захвата. Esc — пауза.'
-      : 'Кликните по игре, чтобы вернуть захват мыши';
+      ? tr('Мышь не захвачена браузером — обзор работает мышью без захвата. Esc — пауза.')
+      : tr('Кликните по игре, чтобы вернуть захват мыши');
     hint.classList.remove('hidden');
     clearTimeout(hint._tHide);
     hint._tHide = setTimeout(() => hint.classList.add('hidden'), 4000);
   }, 120);
 };
 
-btnSave.addEventListener('click', () => {
-  const ok = world.saveEdits();
-  if (activeWorld) touchWorldRecord(activeWorld.id, { now: Date.now(), played: true });
-  btnSave.textContent = ok ? 'Сохранено ✓' : 'Ошибка сохранения';
-  setTimeout(() => { btnSave.textContent = 'Сохранить мир'; }, 1500);
+btnSave.addEventListener('click', async () => {
+  const ok = persistCurrentWorld(true);
   saveSettings(ui.values());
+  btnSave.textContent = tr('Сохранение…');
+  // В режиме IndexedDB запись идёт в фоне — ждём подтверждения транзакции.
+  const persisted = await storage.flush();
+  const saved = ok && persisted;
+  btnSave.textContent = saved ? tr('Сохранено ✓') : tr('Ошибка сохранения');
+  setTimeout(() => { btnSave.textContent = tr('Сохранить мир'); }, 1500);
 });
 
 if (btnExitMain) btnExitMain.addEventListener('click', exitToMainMenu);
@@ -1144,6 +1700,8 @@ document.addEventListener('keydown', (e) => {
   if (e.code !== 'Escape') return;
   if (!worldStarted) return;
   if (debugOverlayOpen()) return;
+  if (photoMode) { exitPhotoMode(); return; }
+  if (toolMode !== 'build') { setToolMode('build'); return; }
   if (inventoryOpen) { hideInventory(); return; }
   pauseEl.classList.remove('hidden');
   player.enabled = false;
@@ -1154,6 +1712,7 @@ document.addEventListener('keydown', (e) => {
   breakProg.reset();
   mouseLeftDown = false;
   if (document.pointerLockElement) document.exitPointerLock();
+  updateToolUI();
 });
 
 function debugOverlayOpen() {
@@ -1215,9 +1774,23 @@ const yieldFrame = () => new Promise((res) => setTimeout(res, 0));
 
 async function boot(onProgress) {
   const spawn = findSpawn();
-  player.setPosition(spawn.x + 0.5, spawn.h + 2.2, spawn.z + 0.5);
-  player.yaw = Math.PI * 0.3;
-  player.pitch = -0.12;
+  const fallbackState = {
+    x: spawn.x + 0.5, y: spawn.h + 2.2, z: spawn.z + 0.5,
+    yaw: Math.PI * 0.3, pitch: -0.12, selectedSlot: 0, hotbar: null,
+    timeOfDay: 0.25, flying: false,
+  };
+  const savedState = normalizePlayerState(activeWorld?.player || null, fallbackState);
+  const trySavedPos = !!(savedState && savedState.y >= 1 && savedState.y <= HEIGHT - 2);
+  if (trySavedPos) {
+    // Загружаем чанки вокруг сохранённой позиции, а не только вокруг спавна.
+    player.setPosition(savedState.x, savedState.y, savedState.z);
+    player.yaw = savedState.yaw;
+    player.pitch = savedState.pitch;
+  } else {
+    player.setPosition(spawn.x + 0.5, spawn.h + 2.2, spawn.z + 0.5);
+    player.yaw = Math.PI * 0.3;
+    player.pitch = -0.12;
+  }
 
   updateQueue();
   const targets = chunkQueue.slice();
@@ -1227,12 +1800,12 @@ async function boot(onProgress) {
     world.ensureChunk(cx, cz);
     done++;
     if (done % 4 === 0) {
-      onProgress?.(total ? done / total * 0.7 : 0, `Генерация рельефа… ${done}/${total}`);
+      onProgress?.(total ? done / total * 0.7 : 0, `${tr('Генерация рельефа…')} ${done}/${total}`);
       await yieldFrame();
     }
   }
   if (total && done % 4 !== 0) {
-    onProgress?.(0.7, `Генерация рельефа… ${done}/${total}`);
+    onProgress?.(0.7, `${tr('Генерация рельефа…')} ${done}/${total}`);
     await yieldFrame();
   }
 
@@ -1245,40 +1818,72 @@ async function boot(onProgress) {
     chunkMeshesFor(scene, world, c, materials, atlas, biomeTints);
     built++;
     if (near.length) {
-      onProgress?.(0.7 + built / near.length * 0.28, `Построение геометрии… ${built}/${near.length}`);
+      onProgress?.(0.7 + built / near.length * 0.28, `${tr('Построение геометрии…')} ${built}/${near.length}`);
     }
     await yieldFrame();
   }
 
-  // Поставить игрока на твёрдую поверхность (не в блок и не в воду)
-  let y = Math.min(spawn.h + 1, HEIGHT - 3);
-  for (let tryY = y; tryY < HEIGHT - 3; tryY++) {
-    const below = world.blockAt(spawn.x, tryY - 1, spawn.z);
-    const here = world.blockAt(spawn.x, tryY, spawn.z);
-    const above = world.blockAt(spawn.x, tryY + 1, spawn.z);
-    if (isSolid(below) && !isSolid(here) && !isSolid(above)) { y = tryY; break; }
-  }
-  player.setPosition(spawn.x + 0.5, y + 0.2, spawn.z + 0.5);
-  player.update(0.016);
+  let restoredPosition = false;
+  if (trySavedPos && isSafePlayerPosition(world, savedState.x, savedState.y, savedState.z, isSolid)) {
+    player.setPosition(savedState.x, savedState.y, savedState.z);
+    player.yaw = savedState.yaw;
+    player.pitch = savedState.pitch;
+    player.flying = savedState.flying;
+    player.update(0.016);
+    restoredPosition = true;
+  } else {
+    // Поставить игрока на твёрдую поверхность (не в блок и не в воду).
+    let y = Math.min(spawn.h + 1, HEIGHT - 3);
+    for (let tryY = y; tryY < HEIGHT - 3; tryY++) {
+      const below = world.blockAt(spawn.x, tryY - 1, spawn.z);
+      const here = world.blockAt(spawn.x, tryY, spawn.z);
+      const above = world.blockAt(spawn.x, tryY + 1, spawn.z);
+      if (isSolid(below) && !isSolid(here) && !isSolid(above)) { y = tryY; break; }
+    }
+    player.setPosition(spawn.x + 0.5, y + 0.2, spawn.z + 0.5);
+    player.update(0.016);
+    // Сохранённая позиция оказалась внутри блоков/вне мира — подгружаем
+    // окрестность спавна. Иначе загруженные дальние чанки просто уйдут из виду.
+    if (trySavedPos) updateQueue();
 
-  // «Вау» с первых секунд: спавн с видом на воду, если она есть в пределах
-  // 40 блоков. Иначе игрок появляется в глубине леса и мир кажется однообразным.
-  const viewpoint = findScenicView(spawn);
-  if (viewpoint) {
-    player.setPosition(viewpoint.x, viewpoint.y, viewpoint.z);
-    player.yaw = viewpoint.yaw;
-    player.pitch = -0.10;
+    // «Вау» с первых секунд: спавн с видом на воду, если она есть в пределах
+    // 40 блоков. Для нового мира или аварийного спавна.
+    if (!savedState || !trySavedPos) {
+      const viewpoint = findScenicView(spawn);
+      if (viewpoint) {
+        player.setPosition(viewpoint.x, viewpoint.y, viewpoint.z);
+        player.yaw = viewpoint.yaw;
+        player.pitch = -0.10;
+      }
+    }
+  }
+
+  // Восстанавливаем выбранный слот, раскладку хотбара, время суток и полёт.
+  if (savedState) {
+    if (Array.isArray(savedState.hotbar)) {
+      for (let i = 0; i < HOTBAR_SIZE; i++) {
+        const id = savedState.hotbar[i];
+        if (id !== null && PLACEABLE.includes(id)) hotbarSlots[i] = id;
+      }
+    }
+    activeSlot = Math.max(0, Math.min(HOTBAR_SIZE - 1, savedState.selectedSlot));
+    timeOfDay = savedState.timeOfDay;
+    if (!restoredPosition) player.flying = false;
+    updateDayNight(true);
   }
 
   buildHotbar();
   buildInventory();
+  updateToolUI();
   starting = false;
   worldStarted = true;
+  document.body.classList.add('in-game');
 }
 
 // ---------- День и ночь ----------
 const SUN_DIR = new THREE.Vector3();
 const DUSK_COLOR = new THREE.Color(0xff9a5a);
+const FLASH_COLOR = new THREE.Color(0xe7f0ff);
 const NIGHT_HEMI_SKY = new THREE.Color(0x22315e);
 const NIGHT_HEMI_GROUND = new THREE.Color(0x101322);
 const DAY_HEMI_SKY = new THREE.Color(0xdff0ff);
@@ -1333,6 +1938,14 @@ function updateDayNight(force = false) {
   hemi.color.copy(DAY_HEMI_SKY).lerp(NIGHT_HEMI_SKY, 1 - daylight);
   hemi.groundColor.copy(DAY_HEMI_GROUND).lerp(NIGHT_HEMI_GROUND, 1 - daylight);
   scene.fog.color.copy(SKY_FOG_COLOR).multiplyScalar(0.10 + 0.90 * daylight);
+  // Вспышка молнии кратко подсвечивает сцену и туман.
+  const flash = weather.state.flash;
+  if (flash > 0.001) {
+    sun.intensity += flash * 2.2;
+    hemi.intensity += flash * 1.5;
+    ambient.intensity += flash * 1.0;
+    scene.fog.color.lerp(FLASH_COLOR, Math.min(0.65, flash * 0.55));
+  }
 
   // Небо
   sky.material.uniforms.uDay.value = daylight;
@@ -1364,6 +1977,220 @@ function tickDayNight(dt) {
   }
 }
 
+// ---------- Фоторежим ----------
+// Свободная камера: WASD + Пробел/Shift, обзор — перетаскиванием мыши.
+// HUD скрывается CSS-классом body.photo-mode, а экспорт рисует PNG с
+// водяным знаком сида прямо из WebGL-канваса.
+const photo = {
+  pos: new THREE.Vector3(),
+  yaw: 0,
+  pitch: 0,
+  keys: new Set(),
+  dragging: false,
+  hintTimer: 0,
+};
+let activeColorblind = 'off';
+
+function enterPhotoMode() {
+  if (!worldStarted || photoMode) return;
+  if (inventoryOpen) hideInventory();
+  pauseEl.classList.add('hidden');
+  ui.hideAll();
+  photo.pos.set(player.pos.x, player.pos.y + player.eyeHeight(), player.pos.z);
+  photo.yaw = player.yaw;
+  photo.pitch = player.pitch;
+  photo.keys.clear();
+  photo.dragging = false;
+  photoMode = true;
+  document.body.classList.add('photo-mode');
+  document.body.classList.remove('inv-open');
+  player.enabled = false;
+  player.lockedOut = true;
+  player.paused = false;
+  player.keys.clear();
+  mouseLeftDown = false;
+  breakProg.reset();
+  if (document.pointerLockElement) document.exitPointerLock();
+  player.setCursorHidden(false);
+  const bar = document.getElementById('photo-bar');
+  if (bar) bar.classList.remove('hidden');
+  updatePhotoBar();
+  updateToolUI();
+  flashPhotoHint(tr('Фоторежим включён · P / Esc — выход'));
+}
+
+function exitPhotoMode() {
+  if (!photoMode) return;
+  photoMode = false;
+  photo.keys.clear();
+  photo.dragging = false;
+  document.body.classList.remove('photo-mode');
+  const bar = document.getElementById('photo-bar');
+  if (bar) bar.classList.add('hidden');
+  player.lockedOut = false;
+  player.enabled = true;
+  player.paused = false;
+  player.uiOpen = false;
+  camera.position.copy(player.eyePositionSteady());
+  camera.rotation.order = 'YXZ';
+  player.applyToCamera(0);
+  player.setCursorHidden(true);
+  updateToolUI();
+  player.tryLock();
+}
+
+function updatePhotoBar() {
+  const exp = document.getElementById('btn-photo-export');
+  if (exp) exp.textContent = tr('Экспорт PNG');
+  const exit = document.getElementById('btn-photo-exit');
+  if (exit) exit.textContent = tr('Выйти');
+  const controls = document.getElementById('photo-controls');
+  if (controls) controls.textContent = tr('WASD — движение · Пробел / Shift — вверх / вниз · Ctrl — быстрее · ЛКМ + мышь — обзор · P / Esc — выход');
+}
+
+function flashPhotoHint(text) {
+  const el = document.getElementById('photo-hint');
+  if (!el) return;
+  el.textContent = text;
+  el.classList.add('show');
+  clearTimeout(photo.hintTimer);
+  photo.hintTimer = setTimeout(() => el.classList.remove('show'), 2600);
+}
+
+function updatePhotoCamera(dt) {
+  const k = photo.keys;
+  const boost = (k.has('ControlLeft') || k.has('ControlRight')) ? 3 : 1;
+  const speed = 10 * boost * dt;
+  const sin = Math.sin(photo.yaw), cos = Math.cos(photo.yaw);
+  let fwd = 0, side = 0, up = 0;
+  if (k.has('KeyW') || k.has('ArrowUp')) fwd += 1;
+  if (k.has('KeyS') || k.has('ArrowDown')) fwd -= 1;
+  if (k.has('KeyD') || k.has('ArrowRight')) side += 1;
+  if (k.has('KeyA') || k.has('ArrowLeft')) side -= 1;
+  if (k.has('Space')) up += 1;
+  if (k.has('ShiftLeft') || k.has('ShiftRight')) up -= 1;
+  photo.pos.x += (-sin * fwd + cos * side) * speed;
+  photo.pos.z += (-cos * fwd - sin * side) * speed;
+  photo.pos.y = Math.max(-20, Math.min(HEIGHT + 40, photo.pos.y + up * speed));
+  camera.position.copy(photo.pos);
+  camera.rotation.order = 'YXZ';
+  camera.rotation.set(photo.pitch, photo.yaw, 0);
+}
+
+const PHOTO_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space', 'ShiftLeft', 'ShiftRight',
+  'ControlLeft', 'ControlRight', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
+window.addEventListener('keydown', (e) => {
+  if (!photoMode) return;
+  if (e.code === 'Escape' || e.code === 'KeyP') { e.preventDefault(); exitPhotoMode(); return; }
+  if (e.code === 'F2') { e.preventDefault(); exportPhoto(); return; }
+  if (PHOTO_KEYS.has(e.code)) { e.preventDefault(); photo.keys.add(e.code); }
+});
+window.addEventListener('keyup', (e) => { if (photoMode) photo.keys.delete(e.code); });
+window.addEventListener('blur', () => { if (photoMode) { photo.keys.clear(); photo.dragging = false; } });
+document.addEventListener('mousemove', (e) => {
+  if (!photoMode || !photo.dragging) return;
+  const sens = 0.0024 * (player.tuning.mouseSensitivity || 1);
+  photo.yaw -= (e.movementX || 0) * sens;
+  photo.pitch -= (e.movementY || 0) * sens * (player.tuning.invertY ? -1 : 1);
+  const lim = Math.PI / 2 - 0.001;
+  photo.pitch = Math.max(-lim, Math.min(lim, photo.pitch));
+});
+renderer.domElement.addEventListener('mousedown', (e) => {
+  if (!photoMode || e.button !== 0) return;
+  photo.dragging = true;
+  e.preventDefault();
+});
+window.addEventListener('mouseup', () => { photo.dragging = false; });
+
+const COLORBLIND_MATRICES = {
+  protanopia: [[0.567, 0.433, 0], [0.558, 0.442, 0], [0, 0.242, 0.758]],
+  deuteranopia: [[0.625, 0.375, 0], [0.7, 0.3, 0], [0, 0.3, 0.7]],
+  tritanopia: [[0.95, 0.05, 0], [0, 0.433, 0.567], [0, 0.475, 0.525]],
+};
+function applyColorblindPixels(ctx, w, h, mode) {
+  const m = COLORBLIND_MATRICES[mode];
+  if (!m) return;
+  const img = ctx.getImageData(0, 0, w, h);
+  const d = img.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const r = d[i], g = d[i + 1], b = d[i + 2];
+    d[i] = Math.max(0, Math.min(255, m[0][0] * r + m[0][1] * g + m[0][2] * b));
+    d[i + 1] = Math.max(0, Math.min(255, m[1][0] * r + m[1][1] * g + m[1][2] * b));
+    d[i + 2] = Math.max(0, Math.min(255, m[2][0] * r + m[2][1] * g + m[2][2] * b));
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
+function exportPhoto() {
+  if (!worldStarted) return;
+  try {
+    // Рисуем актуальный кадр синхронно и сразу копируем его в 2D-канвас.
+    const t = clock.elapsedTime;
+    updatePhotoCamera(0);
+    sky.position.copy(camera.position);
+    post.render(scene, camera, t);
+    const src = renderer.domElement;
+    const canvas = document.createElement('canvas');
+    canvas.width = src.width; canvas.height = src.height;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(src, 0, 0);
+    // В прямом (не HDR) режиме цветокоррекции нет — применяем матрицу вручную.
+    if (post.mode === 'direct' && activeColorblind !== 'off') {
+      applyColorblindPixels(ctx, canvas.width, canvas.height, activeColorblind);
+    }
+    const unit = Math.max(1, canvas.width / 1600);
+    const fontSize = Math.round(24 * unit);
+    const pad = Math.round(22 * unit);
+    const label = `Carbocraft · seed ${SEED}`;
+    ctx.font = `600 ${fontSize}px "Segoe UI", Arial, sans-serif`;
+    ctx.textBaseline = 'middle';
+    const tw = ctx.measureText(label).width;
+    const bx = canvas.width - tw - pad * 2;
+    const by = canvas.height - fontSize - pad * 2;
+    ctx.fillStyle = 'rgba(8, 12, 18, 0.62)';
+    ctx.fillRect(bx, by, tw + pad * 1.6, fontSize * 1.75);
+    ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+    ctx.lineWidth = Math.max(1, unit);
+    ctx.strokeRect(bx + 0.5, by + 0.5, tw + pad * 1.6 - 1, fontSize * 1.75 - 1);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.96)';
+    ctx.fillText(label, bx + pad * 0.8, by + fontSize * 0.9);
+
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const name = `carbocraft-seed-${SEED}-${stamp}.png`;
+    canvas.toBlob((blob) => {
+      if (!blob) { flashPhotoHint(tr('Экспорт не удался')); return; }
+      photo.lastExport = {
+        name, width: canvas.width, height: canvas.height, watermark: label,
+        type: blob.type, size: blob.size,
+      };
+      // Копия снимка попадает во внутриигровую галерею (data URL в хранилище).
+      try {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const item = addGalleryPhoto({
+            dataUrl: String(reader.result || ''), seed: SEED, createdAt: Date.now(),
+            width: canvas.width, height: canvas.height, name, watermark: label,
+          });
+          if (item) {
+            photo.lastGalleryId = item.id;
+            if (ui && typeof ui.refreshGallery === 'function') ui.refreshGallery();
+          }
+        };
+        reader.readAsDataURL(blob);
+      } catch { /* галерея не должна мешать экспорту PNG */ }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = name;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      flashPhotoHint(tf('PNG сохранён: {name}', { name }));
+    }, 'image/png');
+  } catch (err) {
+    console.warn('Carbocraft: не удалось экспортировать фото:', err);
+    flashPhotoHint(tr('Экспорт не удался'));
+  }
+}
+
 // ---------- Цикл ----------
 const clock = new THREE.Clock();
 let acc = 0, frames = 0, fps = 0;
@@ -1377,6 +2204,8 @@ const _dummy = new THREE.Object3D();
 const _color = new THREE.Color();
 // Кадр в паузе рисуется один раз (вход в паузу / смена настроек), не каждый кадр.
 let pausedNeedsRender = false;
+let lastWeatherFlash = 0;
+let suppressAutoSave = false;
 
 function frame() {
   // Вкладка скрыта (свёрнута, другой таб, меню ОС): rAF не вызывается
@@ -1394,6 +2223,49 @@ function frame() {
     sky.position.copy(camera.position);
     sky.material.uniforms.uTime.value = t;
     updateDayNight();
+    post.render(scene, camera, t);
+    requestAnimationFrame(frame);
+    return;
+  }
+
+  // Фоторежим: свободная камера, мир и погода продолжают жить, HUD скрыт.
+  if (photoMode) {
+    updatePhotoCamera(dt);
+    updateQueue(photo.pos);
+    processQueue(photo.pos);
+    const ws = weather.update(dt, { timeOfDay, biome: currentBiome(photo.pos.x, photo.pos.z) });
+    tickDayNight(dt);
+    if (ws.flash > 0.001 || lastWeatherFlash > 0.001) updateDayNight();
+    lastWeatherFlash = ws.flash;
+    updateWeatherVisuals(dt, photo.pos, ws);
+
+    const shadowWorldSize = sun.shadow.camera.right * 2;
+    const texelSize = shadowWorldSize / Math.max(1, sun.shadow.mapSize.x);
+    const snapStep = texelSize * SHADOW_ANCHOR_TEXELS;
+    const snap = (v) => Math.round(v / snapStep) * snapStep;
+    const anchorX = snap(photo.pos.x), anchorZ = snap(photo.pos.z);
+    if (anchorX !== shadowSunAnchor.x || anchorZ !== shadowSunAnchor.z
+        || Math.abs(photo.pos.y - shadowSunAnchor.y) > 4) {
+      shadowSunAnchor.x = anchorX; shadowSunAnchor.y = photo.pos.y; shadowSunAnchor.z = anchorZ;
+      renderer.shadowMap.needsUpdate = true;
+    }
+    sun.position.set(anchorX + SUN_DIR.x * 140, photo.pos.y + Math.max(20, SUN_DIR.y * 160), anchorZ + SUN_DIR.z * 140);
+    sun.target.position.set(anchorX, photo.pos.y, anchorZ);
+    sun.target.updateMatrixWorld();
+    sky.position.copy(camera.position);
+    sky.material.uniforms.uTime.value = t;
+    const renderDist = Math.max(32, viewRadius * CHUNK);
+    scene.fog.density = (0.62 / renderDist) * fogMultiplier *
+      (1 + ws.fog * 6.5 + ws.intensity * (ws.kind === 'snow' ? 0.8 : 1.8));
+    updateShaders(shaderUniforms, t, camera);
+
+    saveTimer += dt * 1000;
+    if (saveTimer > SAVE_EVERY) {
+      saveTimer = 0;
+      const queued = persistCurrentWorld(true);
+      if (queued) storage.flush().then((ok) => { lastSaveOk = ok; });
+      else lastSaveOk = false;
+    }
     post.render(scene, camera, t);
     requestAnimationFrame(frame);
     return;
@@ -1417,7 +2289,11 @@ function frame() {
   player.update(dt);
   updateQueue();
   processQueue();
+  const ws = weather.update(dt, { timeOfDay, biome: currentBiome(player.pos.x, player.pos.z) });
   tickDayNight(dt);
+  if (ws.flash > 0.001 || lastWeatherFlash > 0.001) updateDayNight();
+  lastWeatherFlash = ws.flash;
+  updateWeatherVisuals(dt, player.pos, ws);
 
   // ---- Вода: порция симуляции по расписанию (не каждый кадр) ----
   if (waterSim.enabled !== false) {
@@ -1434,7 +2310,7 @@ function frame() {
     }
   }
 
-  const wantShot = player.enabled && !inventoryOpen && !player.paused;
+  const wantShot = player.enabled && !inventoryOpen && !player.paused && !photoMode;
   const hit = wantShot ? raycast() : null;
   if (hit) {
     highlight.visible = true;
@@ -1446,8 +2322,8 @@ function frame() {
   } else highlight.visible = false;
 
   // ---- Ломание блоков: держим ЛКМ — копится прогресс ----
-  if (mouseLeftDown && wantShot) {
-    const res = breakProg.hold(dt, hit, hardnessOf, breakBlockAt);
+  if (mouseLeftDown && wantShot && toolMode === 'build') {
+    const res = breakProg.hold(dt, hit, hardnessOf, doBreakBlock);
     if (res === 'done') {
       // Серия: следующий блок начнём после паузы, чтобы не «прощёлкивать».
       breakProg.target = null;
@@ -1470,12 +2346,12 @@ function frame() {
   } else ring.visible = false;
 
   // Автоповтор ПКМ: ставит блоки, пока держишь (как в MC раз в 0.2 с).
-  if (mouseRightHold > 0) {
+  if (mouseRightHold > 0 && toolMode === 'build') {
     mouseRightHold -= dt;
     if (mouseRightHold <= 0 && wantShot) {
       mouseRightHold = 0.22;
       const h2 = raycast();
-      if (!h2 || !rotateAt(h2)) placeBlock();
+      if (!h2 || !doRotateAt(h2)) doPlaceBlock();
     }
   }
 
@@ -1529,12 +2405,18 @@ function frame() {
 
   // Туман: прячет далёкие чанки у границы прорисовки.
   const renderDist = Math.max(32, viewRadius * CHUNK);
-  scene.fog.density = (0.62 / renderDist) * fogMultiplier;
+  scene.fog.density = (0.62 / renderDist) * fogMultiplier *
+    (1 + ws.fog * 6.5 + ws.intensity * (ws.kind === 'snow' ? 0.8 : 1.8));
 
   updateShaders(shaderUniforms, t, camera);
 
   saveTimer += dt * 1000;
-  if (saveTimer > SAVE_EVERY) { saveTimer = 0; lastSaveOk = world.saveEdits(); }
+  if (saveTimer > SAVE_EVERY) {
+    saveTimer = 0;
+    const queued = persistCurrentWorld(true);
+    if (queued) storage.flush().then((ok) => { lastSaveOk = ok; });
+    else lastSaveOk = false;
+  }
 
   post.render(scene, camera, t);
   waterChangedThisFrame = false;
@@ -1542,14 +2424,24 @@ function frame() {
   acc += dt; frames++;
   if (acc >= 0.5) {
     fps = Math.round(frames / acc); acc = 0; frames = 0;
-    const mode = player.flying ? 'полёт' : (player.inWater ? 'в воде' : (player.onGround ? 'земля' : 'воздух'));
-    const blockName = (BLOCKS[selectedBlockId()] || BLOCKS[B.GRASS]).name;
+    const mode = tr(player.flying ? 'полёт' : (player.inWater ? 'в воде' : (player.onGround ? 'земля' : 'воздух')));
+    const curBlockName = blockName(selectedBlockId());
     const hour = Math.floor(((timeOfDay + 0.25) % 1) * 24);
-    const hud =
-      `Carbocraft · seed ${SEED}\n` +
-      `FPS ${fps}   чанков ${world.chunks.size}   меш ${meshMsAvg.toFixed(1)} мс   ${hour}:00 · ${qualityPreset(currentQuality).label}\n` +
-      `X ${player.pos.x.toFixed(1)}  Y ${player.pos.y.toFixed(1)}  Z ${player.pos.z.toFixed(1)}\n` +
-      `${mode}   блок: ${blockName}`;
+    const qLabel = tr(qualityPreset(currentQuality).label);
+    let hud;
+    if (getLanguage() === 'en') {
+      hud = `Carbocraft · seed ${SEED}\nFPS ${fps}   chunks ${world.chunks.size}   mesh ${meshMsAvg.toFixed(1)} ms   ${hour}:00 · ${qLabel}\n` +
+        `X ${player.pos.x.toFixed(1)}  Y ${player.pos.y.toFixed(1)}  Z ${player.pos.z.toFixed(1)}\n` +
+        `${mode}   block: ${curBlockName}\n${weatherLabel(ws)}`;
+    } else if (getLanguage() === 'zh') {
+      hud = `Carbocraft · 种子 ${SEED}\nFPS ${fps}   区块 ${world.chunks.size}   网格 ${meshMsAvg.toFixed(1)} 毫秒   ${hour}:00 · ${qLabel}\n` +
+        `X ${player.pos.x.toFixed(1)}  Y ${player.pos.y.toFixed(1)}  Z ${player.pos.z.toFixed(1)}\n` +
+        `${mode}   方块：${curBlockName}\n${weatherLabel(ws)}`;
+    } else {
+      hud = `Carbocraft · seed ${SEED}\nFPS ${fps}   чанков ${world.chunks.size}   меш ${meshMsAvg.toFixed(1)} мс   ${hour}:00 · ${qLabel}\n` +
+        `X ${player.pos.x.toFixed(1)}  Y ${player.pos.y.toFixed(1)}  Z ${player.pos.z.toFixed(1)}\n` +
+        `${mode}   блок: ${curBlockName}\n${weatherLabel(ws)}`;
+    }
     if (hud !== lastHudText) { statsEl.textContent = hud; lastHudText = hud; }
   }
 
@@ -1567,6 +2459,9 @@ document.addEventListener('visibilitychange', () => {
     player.sprinting = false;
     mouseLeftDown = false;
     breakProg.reset();
+    // Свёрнутая вкладка может быть закрыта без beforeunload: сохраняем правки
+    // заранее и запускаем запись в IndexedDB, пока у страницы ещё есть время.
+    if (worldStarted && activeWorld && !suppressAutoSave) { persistCurrentWorld(true); storage.flush(); }
     return;
   }
   // Сбросить накопившуюся «пустоту» кадров и не дать времени мира прыгнуть
@@ -1592,12 +2487,15 @@ window.addEventListener('resize', () => {
 
 window.addEventListener('beforeunload', () => {
   // Не создаём «пустое» сохранение, если игрок только смотрел главное меню.
-  if (worldStarted && activeWorld) world.saveEdits();
+  // Здесь только ставим запись в очередь; основной заслон от потери правок —
+  // автосохранение раз в 5 с и сохранение при скрытии вкладки (выше).
+  if (worldStarted && activeWorld && !suppressAutoSave) persistCurrentWorld(true);
 });
 
 // Диагностика (можно вызывать из консоли)
 window.__carbocraft = {
   world, player, scene, camera, renderer, post,
+  weather, history,
   setExposure(v) { post.material.uniforms.uExposure.value = v; return v; },
   getExposure() { return post.material.uniforms.uExposure.value; },
   setSaturation(v) { post.material.uniforms.uSaturation.value = v; return v; },
@@ -1605,10 +2503,14 @@ window.__carbocraft = {
   get daylight() { return daylight; },
   getTimeOfDay() { return timeOfDay; },
   get stats() { return { chunks: world.chunks.size, edits: countEdits(), saveOk: lastSaveOk }; },
+  get storageMode() { return storage.mode; },
+  flushStorage() { return storage.flush(); },
   get quality() { return currentQuality; },
   get postMode() { return post.mode; },
   get activeWorld() { return activeWorld; },
   get worlds() { return listSavedWorlds(); },
+  get trash() { return loadTrash(); },
+  get gallery() { return loadGallery(); },
   sunDirection() { return { x: SUN_DIR.x, y: SUN_DIR.y, z: SUN_DIR.z }; },
   meshStats() {
     let meshes = 0, verts = 0;
@@ -1619,16 +2521,27 @@ window.__carbocraft = {
     }
     return { chunks: world.chunks.size, meshes, verts };
   },
-  save() { return world.saveEdits(); },
+  save() { return persistCurrentWorld(true); },
+  savePlayer() { return persistCurrentWorld(true); },
+  get playerState() { return currentPlayerSnapshot(); },
+  get started() { return worldStarted; },
+  getWeatherState() { return { ...weather.state, label: weatherLabel(weather.state), biome: currentBiome(player.pos.x, player.pos.z) }; },
+  setWeather(kind) { return weather.setOverride(kind); },
+  tools: {
+    get mode() { return toolMode; }, get brushRadius() { return brushRadius; }, get symmetry() { return symmetry; },
+    get regionA() { return regionA; }, get regionB() { return regionB; }, get clipboard() { return regionClipboard; },
+    setMode: setToolMode, cycleBrush: cycleBrushRadius, cycleSymmetry, copy: copySelectedRegion, undo: undoLast, redo: redoLast,
+  },
+  photo: { enter: enterPhotoMode, exit: exitPhotoMode, export: exportPhoto, get active() { return photoMode; }, state: photo },
   look(yaw, pitch) { player.yaw = yaw; player.pitch = pitch; },
   teleport(x, y, z) { player.setPosition(x, y, z); },
   ring,
   breakProg,
   // Точки входа для диагностики взаимодействий (рейкаст/поворот/постановка).
   metaForPlacement,
-  placeBlock,
-  rotateAt,
-  breakBlockAt,
+  placeBlock: doPlaceBlock,
+  rotateAt: doRotateAt,
+  breakBlockAt: doBreakBlock,
   rebuildInventory: buildInventory,
 };
 
@@ -1636,8 +2549,19 @@ function countEdits() { let n = 0; for (const [, m] of world.edits) n += m.size;
 
 // ---------- Применение настроек ----------
 let baseSettings = { sunIntensity: 2.7, hemiIntensity: 2.35, ambientIntensity: 0.55, pixelRatio: 1, sharpMode: 2 };
+let appliedLanguage = null;
 
 function applySettings(s) {
+  // Язык применяем до пересборки контролов/подсказок. translateDom обновляет
+  // статическую разметку, refreshUiLanguage — динамические подписи игры.
+  const langChanged = s.language !== appliedLanguage;
+  if (langChanged) {
+    appliedLanguage = s.language;
+    setLanguage(s.language);
+  }
+  translateDom(document.body);
+  if (langChanged) refreshUiLanguage();
+
   const preset = qualityPreset(s.quality);
   const fx = effectsForQuality(s.quality, s.antialias);
   currentQuality = preset.value;
@@ -1654,6 +2578,9 @@ function applySettings(s) {
   post.material.uniforms.uSaturation.value = s.saturation;
   post.material.uniforms.uVignette.value = s.vignette;
   post.material.uniforms.uBloom.value = s.bloom;
+  const cbIndex = s.colorblind === 'protanopia' ? 1 : s.colorblind === 'deuteranopia' ? 2 : s.colorblind === 'tritanopia' ? 3 : 0;
+  activeColorblind = cbIndex ? s.colorblind : 'off';
+  post.material.uniforms.uColorBlind.value = cbIndex;
 
   fogMultiplier = s.fogDensity;
 
@@ -1713,6 +2640,18 @@ function applySettings(s) {
 
   statsEl.style.display = s.showHud ? '' : 'none';
   statsEl.style.fontSize = (12 * s.hudScale).toFixed(1) + 'px';
+  // Масштаб интерфейса и контраст HUD — через CSS-переменные, чтобы их
+  // подхватили и меню, и панель инструментов, и фотопанель.
+  const rootStyle = document.documentElement.style;
+  const setCssVar = (name, value) => { if (rootStyle && typeof rootStyle.setProperty === 'function') rootStyle.setProperty(name, value); };
+  setCssVar('--ui-scale', String(Math.max(0.8, Math.min(1.5, s.uiScale || 1))));
+  const hc = Math.max(0.5, Math.min(2, s.hudContrast || 1));
+  const hudAlpha = Math.min(0.94, 0.28 + hc * 0.28);
+  const hudBorder = Math.min(0.9, 0.04 + hc * 0.24);
+  setCssVar('--hud-bg', `rgba(10, 14, 20, ${hudAlpha.toFixed(3)})`);
+  setCssVar('--hud-border', `rgba(255, 255, 255, ${hudBorder.toFixed(3)})`);
+  document.body.classList.toggle('colorblind-mode', cbIndex > 0);
+  if (document.body.dataset) document.body.dataset.colorblind = cbIndex ? s.colorblind : 'off';
   const ch = document.getElementById('crosshair');
   if (ch) { ch.style.width = ch.style.height = s.crosshairSize + 'px'; }
   showItemNameEnabled = s.showItemName;
@@ -1721,6 +2660,7 @@ function applySettings(s) {
   waterSpeed = Math.max(1, s.waterSpeed || 4);
 
   dayNightEnabled = s.dayNight !== false;
+  weather.setEnabled(s.weatherEvents !== false);
   // `|| 20`, а не `|| 8`: у игроков, которых уже есть сохранённые настройки,
   // старый дефолт 8 минут иначе навсегда перебивал новый.
   dayLengthMinutes = Math.max(4, s.dayLength || 20);
@@ -1743,10 +2683,35 @@ function applySettings(s) {
     grain: fx.grain,
     quality: fx.quality,
   });
+  // В прямом режиме постшейдер не выполняется — цветокоррекцию для
+  // дальтоников накладываем CSS-фильтром на канвас (SVG feColorMatrix).
+  renderer.domElement.style.filter = (fx.mode === 'direct' && cbIndex)
+    ? `url(#cb-${s.colorblind})` : '';
 
   // Сила света зависит от времени суток — пересчитать немедленно.
   updateDayNight(true);
   pausedNeedsRender = true;
+}
+
+function refreshUiLanguage() {
+  if (btnResume) btnResume.textContent = tr('Продолжить');
+  if (btnSave) btnSave.textContent = tr('Сохранить мир');
+  if (btnRestart) btnRestart.textContent = tr('Новый мир');
+  if (btnExitMain) btnExitMain.textContent = tr('Выйти в главное меню');
+  const ps = document.getElementById('btn-pause-settings');
+  if (ps) ps.textContent = tr('Настройки');
+  const pa = document.getElementById('btn-pause-about');
+  if (pa) pa.textContent = tr('Об игре');
+  const pg = document.getElementById('btn-pause-gallery');
+  if (pg) pg.textContent = tr('Галерея');
+  const userHint = document.getElementById('lock-hint');
+  if (userHint) userHint.textContent = tr('Кликните по игре, чтобы захватить мышь');
+  buildHotbar();
+  buildInventory();
+  updateToolUI();
+  updatePhotoBar();
+  lastHudText = '';
+  if (ui && typeof ui.refreshLanguage === 'function') ui.refreshLanguage();
 }
 
 // ---------- Запуск ----------
@@ -1762,7 +2727,7 @@ async function playActiveWorld() {
   activeWorld = touchWorldRecord(activeWorld.id, { now: Date.now(), played: true }) || activeWorld;
   starting = true;
   loadingEl.classList.remove('hidden');
-  setLoadProgress(0, 'Подготовка…');
+  setLoadProgress(0, tr('Подготовка…'));
 
   await new Promise((r) => setTimeout(r, 30));
 
@@ -1774,7 +2739,7 @@ async function playActiveWorld() {
     starting = false;
     loadingEl.classList.add('hidden');
     ui.openMain();
-    window.showError?.('Не удалось создать мир: ' + (err && err.message ? err.message : err));
+    window.showError?.(tr('Не удалось создать мир: ') + (err && err.message ? err.message : err));
     console.error('[boot] ошибка генерации мира:', err);
   }
 }
@@ -1797,13 +2762,92 @@ function openSavedWorld(id) {
 }
 
 function removeSavedWorld(id) {
-  deleteWorldRecord(id);
+  const removed = trashWorldRecord(id, { now: Date.now() });
   if (activeWorld && activeWorld.id === id) {
-    // Если удалили выбранный, но ещё не запущенный мир, не позволяем
-    // beforeunload/следующий запуск записать его правки обратно.
+    // Мир уже в корзине: не позволяем beforeunload записать его правки
+    // обратно в реестр активных миров.
+    suppressAutoSave = true;
     activeWorld = null;
   }
+  storage.flush();
+  if (removed) flashHint(tf('Мир перемещён в корзину: {name}', { name: removed.name }));
   return listSavedWorlds();
+}
+
+function listTrashWorlds() {
+  return loadTrash();
+}
+
+function restoreTrashedWorld(id) {
+  const rec = restoreWorldRecord(id, { now: Date.now() });
+  storage.flush();
+  return rec;
+}
+
+function purgeTrashedWorld(id) {
+  const ok = purgeWorldRecord(id);
+  storage.flush();
+  return ok;
+}
+
+function clearTrashWorlds() {
+  const n = clearTrash();
+  storage.flush();
+  if (n) flashHint(tf('Корзина очищена: удалено миров — {n}', { n }));
+  return n;
+}
+
+function saveManualWorldVersion(worldRec) {
+  if (!worldRec) return null;
+  // Для открытого мира сначала фиксируем актуальные блоки и состояние игрока.
+  if (activeWorld && activeWorld.id === worldRec.id && worldStarted) persistCurrentWorld(true);
+  const version = createManualVersion(worldRec.storageId, { now: Date.now() });
+  storage.flush();
+  return version;
+}
+
+function removeGalleryItem(id) {
+  const ok = deleteGalleryPhoto(id);
+  storage.flush();
+  return ok;
+}
+
+function clearGalleryAll() {
+  const ok = clearGallery();
+  storage.flush();
+  return ok;
+}
+
+async function resetGameProgress() {
+  // Сначала запрещаем автосохранение, иначе кадр/beforeunload успеет вернуть
+  // только что удалённые ключи мира обратно в хранилище.
+  suppressAutoSave = true;
+  resetAllProgressData();
+  await storage.flush();
+  if (document.pointerLockElement) document.exitPointerLock();
+  location.href = location.pathname;
+}
+
+async function restoreWorldVersion(worldRec, versionId) {
+  if (!worldRec) return false;
+  // Перед восстановлением сохраняем актуальные правки и состояние игрока,
+  // чтобы даже несохранённые за последние 5 секунд изменения не потерялись.
+  if (worldStarted && activeWorld && activeWorld.id === worldRec.id) persistCurrentWorld(true);
+  const restored = restoreVersion(worldRec.storageId, versionId);
+  if (!restored) return false;
+  await storage.flush();
+  flashHint(tr('Версия восстановлена. Мир перезагружается…'));
+  if (activeWorld && activeWorld.id === worldRec.id) {
+    suppressAutoSave = true;
+    location.href = worldUrl(worldRec.id, true);
+  }
+  return true;
+}
+
+function removeWorldVersion(worldRec, versionId) {
+  const ok = deleteVersion(worldRec.storageId, versionId);
+  storage.flush();
+  return ok;
 }
 
 const ui = createMenuUI({
@@ -1811,6 +2855,17 @@ const ui = createMenuUI({
   onNewWorld: createNewWorldAndOpen,
   onDeleteWorld: removeSavedWorld,
   getWorlds: listSavedWorlds,
+  getTrash: listTrashWorlds,
+  onRestoreWorld: restoreTrashedWorld,
+  onPurgeWorld: purgeTrashedWorld,
+  onClearTrash: clearTrashWorlds,
+  onRestoreVersion: restoreWorldVersion,
+  onDeleteVersion: removeWorldVersion,
+  onSaveVersion: saveManualWorldVersion,
+  getGallery: () => loadGallery(),
+  onDeleteGalleryItem: removeGalleryItem,
+  onClearGallery: clearGalleryAll,
+  onResetProgress: resetGameProgress,
   onApplySettings: applySettings,
   onResetSettings: applySettings,
   onOverlayChange(open) {
@@ -1843,5 +2898,8 @@ if (activeWorld && params.get('play') === '1') {
   try { history.replaceState(null, '', worldUrl(activeWorld.id, false)); } catch { /* ignore */ }
   ui.hideAll();
   playActiveWorld();
+} else if (!storage.getItem(ONBOARDED_KEY)) {
+  // Первый запуск: выбор языка, базовая настройка и обучение.
+  ui.openOnboarding();
 }
 console.log('Carbocraft запущен · сид', SEED, '· меню до генерации мира');

@@ -1,0 +1,6 @@
+# Локальные данные FireCLI
+config.json
+logs/
+__pycache__/
+*.pyc
+*.tmp

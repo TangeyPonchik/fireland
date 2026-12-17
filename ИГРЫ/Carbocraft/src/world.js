@@ -1,5 +1,7 @@
-import { Noise, BIOMES, biomeAt } from './noise.js';
-import { B, BLOCKS } from './blocks.js';
+import { Noise, BIOMES, biomeAt } from './noise.js?v=1222a';
+import { B, BLOCKS } from './blocks.js?v=1222a';
+import { storage } from './storage.js?v=1222a';
+import { captureVersionBeforeSave, EDITS_PREFIX, META_PREFIX } from './versions.js?v=1222a';
 
 export const CHUNK = 16;
 export const HEIGHT = 96;
@@ -15,13 +17,18 @@ export class World {
     this.noise = new Noise(this.seed);
     this.chunks = new Map();
     this.edits = new Map();
+    // Метаданные (поворот двери/ступени, пол/потолок плиты) хранятся
+    // отдельной картой, чтобы старый формат правок блоков остался читаемым.
+    this.metaEdits = new Map();
+    // Наблюдатель изменений для истории Undo/Redo (см. history.js).
+    this.onEdit = null;
     // Сколько правок отбраковано при загрузке (битые/вне диапазона)
     this.droppedEdits = 0;
   }
 
   static key(cx, cz) { return `${cx},${cz}`; }
   // Быстрый числовой ключ для Map чанков. Строковый ключ остаётся только
-  // для сохранений правок (формат localStorage не меняется).
+  // для сохранений правок (формат JSON не меняется, меняется только хранилище).
   static chunkKey(cx, cz) { return Math.imul(cx & 0xffff, 65536) + (cz & 0xffff); }
   static bkey(x, y, z) { return `${x},${y},${z}`; }
 
@@ -33,12 +40,28 @@ export class World {
       for (const [p, id] of m) o[p] = id;
       out[k] = o;
     }
+    const metaOut = {};
+    for (const [k, m] of this.metaEdits) {
+      if (!m.size) continue;
+      const o = {};
+      for (const [p, mv] of m) o[p] = mv & 7;
+      metaOut[k] = o;
+    }
     try {
-      localStorage.setItem(`carbocraft2:edits:${this.storageId}`, JSON.stringify(out));
+      // Автоснимок предыдущей версии — строго до перезаписи ключей мира.
+      try { captureVersionBeforeSave(this.storageId); } catch { /* снимок не должен мешать сохранению */ }
+      // storage.setItem в режиме IndexedDB только ставит запись в очередь на
+      // фоне; долговечность подтверждает storage.flush() (см. main.js).
+      storage.setItem(`${EDITS_PREFIX}${this.storageId}`, JSON.stringify(out));
+      if (Object.keys(metaOut).length) {
+        storage.setItem(`${META_PREFIX}${this.storageId}`, JSON.stringify(metaOut));
+      } else {
+        storage.removeItem(`${META_PREFIX}${this.storageId}`);
+      }
       return true;
     } catch (e) {
-      // Переполнение квоты localStorage при огромном количестве правок —
-      // сохранение правок стало тихо проваливаться; сообщаем честно.
+      // Ошибка записи (нет доступа к хранилищу/переполнение) — сообщаем честно.
+      // Асинхронные ошибки IndexedDB видны через storage.lastError и flush().
       console.warn('Не удалось сохранить мир:', e);
       return false;
     }
@@ -46,8 +69,9 @@ export class World {
 
   loadEdits() {
     this.edits.clear();
+    this.metaEdits.clear();
     try {
-      const raw = localStorage.getItem(`carbocraft2:edits:${this.storageId}`);
+      const raw = storage.getItem(`${EDITS_PREFIX}${this.storageId}`);
       if (!raw) return 0;
       const out = JSON.parse(raw);
       if (!out || typeof out !== 'object') return 0;
@@ -65,6 +89,20 @@ export class World {
         }
         if (m.size) this.edits.set(k, m);
       }
+      try {
+        const mraw = storage.getItem(`${META_PREFIX}${this.storageId}`);
+        const mout = mraw ? JSON.parse(mraw) : null;
+        if (mout && typeof mout === 'object') {
+          for (const k of Object.keys(mout)) {
+            const mem = new Map();
+            for (const [p, mv] of Object.entries(mout[k] || {})) {
+              const n = Number(mv);
+              if (Number.isFinite(n)) mem.set(p, n & 7);
+            }
+            if (mem.size) this.metaEdits.set(k, mem);
+          }
+        }
+      } catch { /* битые метаданные не мешают открыть блоки */ }
       return n;
     } catch (e) { return 0; }
   }
@@ -130,6 +168,8 @@ export class World {
     if (!c) return false;
     const lx = x & 15, lz = z & 15;
     const idx = (y << 8) | (lz << 4) | lx;
+    const oldId = c.blocks[idx];
+    const oldMeta = c.meta[idx] & 7;
     c.blocks[idx] = id;
     if (id !== B.AIR) {
       if (y < c.minY) c.minY = y;
@@ -150,6 +190,16 @@ export class World {
     if (lx === CHUNK - 1) this.markDirty(cx + 1, cz);
     if (lz === 0) this.markDirty(cx, cz - 1);
     if (lz === CHUNK - 1) this.markDirty(cx, cz + 1);
+    if (oldMeta) {
+      const mm = this.metaEdits.get(ckey);
+      if (mm) {
+        mm.delete(World.bkey(lx, y, lz));
+        if (!mm.size) this.metaEdits.delete(ckey);
+      }
+    }
+    if (typeof this.onEdit === 'function') {
+      this.onEdit({ x, y, z, oldId, oldMeta, newId: id, newMeta: 0 });
+    }
     return true;
   }
 
@@ -168,12 +218,27 @@ export class World {
     const c = this.chunks.get(World.chunkKey(cx, cz));
     if (!c) return false;
     const lx = x & 15, lz = z & 15;
-    c.meta[(y << 8) | (lz << 4) | lx] = mv & 7;
+    const idx = (y << 8) | (lz << 4) | lx;
+    const oldMeta = c.meta[idx] & 7;
+    const nextMeta = mv & 7;
+    c.meta[idx] = nextMeta;
+    const ckey = World.key(cx, cz);
+    let mm = this.metaEdits.get(ckey);
+    if (nextMeta) {
+      if (!mm) { mm = new Map(); this.metaEdits.set(ckey, mm); }
+      mm.set(World.bkey(lx, y, lz), nextMeta);
+    } else if (mm) {
+      mm.delete(World.bkey(lx, y, lz));
+      if (!mm.size) this.metaEdits.delete(ckey);
+    }
     c.dirty = true;
     if (lx === 0) this.markDirty(cx - 1, cz);
     if (lx === CHUNK - 1) this.markDirty(cx + 1, cz);
     if (lz === 0) this.markDirty(cx, cz - 1);
     if (lz === CHUNK - 1) this.markDirty(cx, cz + 1);
+    if (typeof this.onEdit === 'function') {
+      this.onEdit({ x, y, z, oldId: c.blocks[idx], oldMeta, newId: c.blocks[idx], newMeta: nextMeta });
+    }
     return true;
   }
 
@@ -257,11 +322,16 @@ export class World {
   applyEdits(c) {
     const m = this.edits.get(World.key(c.cx, c.cz));
     if (!m) return;
+    const localMeta = this.metaEdits.get(World.key(c.cx, c.cz));
     for (const [p, id] of m) {
       // Ключ хранится строкой "lx,y,lz" — разбираем без промежуточного массива
       const a = p.indexOf(','), b = p.indexOf(',', a + 1);
       const x = +p.slice(0, a), y = +p.slice(a + 1, b), z = +p.slice(b + 1);
       c.setLocal(x, y, z, id);
+      if (localMeta && localMeta.has(p)) {
+        const i = (y << 8) | (z << 4) | x;
+        if (i >= 0 && i < c.meta.length) c.meta[i] = localMeta.get(p) & 7;
+      }
     }
   }
 

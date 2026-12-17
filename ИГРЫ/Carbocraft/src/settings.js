@@ -3,11 +3,14 @@
 // умолчание. UI не знает о деталях — он строит контролы из этого описания,
 // а apply*() в main.js применяет значения к реальным объектам движка.
 
+import { storage } from './storage.js?v=1222a';
+
 // v5: переделан свет и цвет (HDR + bloom, факелы тёплые точечные), добавлен
 //     день/ночь и масштаб картинки. Ключ намеренно не менялся в v1.2.1:
 //     новые поля качества имеют безопасные значения по умолчанию, поэтому
 //     сохранённые настройки игроков продолжают работать.
 export const SETTINGS_KEY = 'carbocraft3:settings:v5';
+export const GAME_VERSION = 'v1.2.2: Builder Revolution!';
 
 // Пять пресетов качества. profile — связанные параметры, которые пресет
 // выставляет при выборе; после этого их снова можно менять вручную.
@@ -76,7 +79,7 @@ export function effectsForQuality(value, antialias = true) {
 // Группы для вкладок в меню настроек.
 export const GROUPS = [
   { id: 'graphics-color', title: 'Цвет и свет' },
-  { id: 'time', title: 'Время суток' },
+  { id: 'time', title: 'Время и погода' },
   { id: 'graphics-quality', title: 'Качество' },
   { id: 'controls', title: 'Управление' },
   { id: 'interface', title: 'Интерфейс' },
@@ -98,6 +101,7 @@ export const SETTINGS = {
 
   // ---------- Время суток ----------
   dayNight:     { group: 'time', label: 'Смена дня и ночи', type: 'toggle', def: true, hint: 'ночью мир темнеет и видны факелы; спать можно в кровати ночью' },
+  weatherEvents:{ group: 'time', label: 'Погодные события', type: 'toggle', def: true, hint: 'дождь, снег в зимнем биоме, гроза и утренний туман; выключено — только ясная погода без осадков' },
   dayLength:    { group: 'time', label: 'Длина суток, мин', type: 'range', min: 4, max: 60, step: 1, def: 20, hint: 'полный цикл день + ночь; 20 мин — как в Minecraft, 8 — «марафон в темноте»' },
   lightSources: { group: 'time', label: 'Свет факелов', type: 'range', min: 0, max: 2, step: 0.05, def: 1, hint: 'яркость света факелов, светокамня и светильников' },
 
@@ -133,8 +137,17 @@ export const SETTINGS = {
   jumpHeight:   { group: 'controls', label: 'Сила прыжка', type: 'range', min: 8.5, max: 14, step: 0.1, def: 9.5, hint: 'ниже 8.8 — на блок не запрыгнуть' },
 
   // ---------- Интерфейс ----------
+  language:     { group: 'interface', label: 'Язык', type: 'select', def: 'ru',
+                  options: [{ value: 'ru', label: 'Русский' }, { value: 'en', label: 'English' }, { value: 'zh', label: '中文' }],
+                  hint: 'язык меню, подсказок и названий блоков' },
+  uiScale:      { group: 'interface', label: 'Масштаб интерфейса', type: 'range', min: 0.8, max: 1.5, step: 0.05, def: 1, hint: 'размер меню, панелей и HUD' },
   showHud:      { group: 'interface', label: 'Показывать FPS и координаты', type: 'toggle', def: true },
   hudScale:     { group: 'interface', label: 'Размер HUD', type: 'range', min: 0.7, max: 1.6, step: 0.05, def: 1 },
+  hudContrast:  { group: 'interface', label: 'Контраст HUD', type: 'range', min: 0.5, max: 2, step: 0.05, def: 1, hint: 'фон, рамка и тень текста HUD; 2 — максимальный контраст' },
+  colorblind:   { group: 'interface', label: 'Режим для дальтоников', type: 'select', def: 'off',
+                  options: [{ value: 'off', label: 'Выкл' }, { value: 'protanopia', label: 'Протанопия (красный)' },
+                    { value: 'deuteranopia', label: 'Дейтеранопия (зелёный)' }, { value: 'tritanopia', label: 'Тританопия (синий)' }],
+                  hint: 'коррекция цвета мира и более контрастные метки интерфейса' },
   crosshairSize:{ group: 'interface', label: 'Размер прицела', type: 'range', min: 8, max: 40, step: 1, def: 18 },
   showItemName: { group: 'interface', label: 'Показывать название блока', type: 'toggle', def: true },
 };
@@ -164,7 +177,7 @@ export function load() {
   const out = defaults();
   let saved = null;
   try {
-    const raw = localStorage.getItem(SETTINGS_KEY);
+    const raw = storage.getItem(SETTINGS_KEY);
     if (raw) saved = JSON.parse(raw);
   } catch { saved = null; }
   if (saved && typeof saved === 'object') {
@@ -182,7 +195,7 @@ export function save(values) {
   try {
     const clean = {};
     for (const key of Object.keys(SETTINGS)) clean[key] = values[key];
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify(clean));
+    storage.setItem(SETTINGS_KEY, JSON.stringify(clean));
     return true;
   } catch {
     return false;
@@ -190,5 +203,5 @@ export function save(values) {
 }
 
 export function resetSaved() {
-  try { localStorage.removeItem(SETTINGS_KEY); } catch { /* ignore */ }
+  try { storage.removeItem(SETTINGS_KEY); } catch { /* ignore */ }
 }

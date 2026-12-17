@@ -327,12 +327,14 @@ export class PostFX {
         uFxaa: { value: 1 },
         uSharpen: { value: 0 },
         uGrain: { value: 0 },
+        uColorBlind: { value: 0 },
         uTexel: { value: new THREE.Vector2(1 / 2, 1 / 2) },
       },
       vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
       fragmentShader: `uniform sampler2D tDiffuse, tBloom, tAO;
         uniform float uTime, uVignette, uSaturation, uContrast, uExposure, uBloom, uDay, uDesat;
         uniform float uFxaa, uSharpen, uGrain;
+        uniform int uColorBlind;
         uniform vec2 uTexel;
         varying vec2 vUv;
         vec3 aces(vec3 x){
@@ -409,6 +411,20 @@ export class PostFX {
           col = mix(vec3(luma), col, satAmt);
           // контраст вокруг средней точки
           col = (col - 0.42) * uContrast + 0.42;
+          // Коррекция восприятия для дальтоников (матрицы в sRGB-пространстве).
+          if (uColorBlind == 1) {
+            col = vec3(dot(col, vec3(0.567, 0.433, 0.0)),
+                       dot(col, vec3(0.558, 0.442, 0.0)),
+                       dot(col, vec3(0.0, 0.242, 0.758)));
+          } else if (uColorBlind == 2) {
+            col = vec3(dot(col, vec3(0.625, 0.375, 0.0)),
+                       dot(col, vec3(0.700, 0.300, 0.0)),
+                       dot(col, vec3(0.0, 0.300, 0.700)));
+          } else if (uColorBlind == 3) {
+            col = vec3(dot(col, vec3(0.950, 0.050, 0.0)),
+                       dot(col, vec3(0.0, 0.433, 0.567)),
+                       dot(col, vec3(0.0, 0.475, 0.525)));
+          }
           col = clamp(col, 0.0, 1.0);
           // ночная тонировка: синие тени
           float nightT = clamp(1.0 - uDay, 0.0, 1.0);

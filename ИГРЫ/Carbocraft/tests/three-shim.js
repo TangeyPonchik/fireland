@@ -2,7 +2,7 @@
 // (mesher.js) при запуске под Node. Никакого WebGL: BufferGeometry,
 // BufferAttribute и Color живут в JS и от GPU не зависят.
 
-class BufferAttribute {
+export class BufferAttribute {
   constructor(array, itemSize) { this.array = array; this.itemSize = itemSize; this.count = array.length / itemSize; }
   getX(i) { return this.array[i * this.itemSize]; }
   getY(i) { return this.array[i * this.itemSize + 1]; }
@@ -125,6 +125,9 @@ export class InstancedMesh extends Mesh {
   setColorAt() {}
 }
 export class LineSegments extends Object3D {}
+export class Points extends Object3D {
+  constructor(geo, mat) { super(); this.geometry = geo; this.material = mat; this.frustumCulled = true; }
+}
 export class PerspectiveCamera extends Object3D {
   constructor(fov = 75, aspect = 1, near = 0.1, far = 1000) {
     super(); this.fov = fov; this.aspect = aspect; this.near = near; this.far = far;
@@ -162,6 +165,7 @@ class Material {
 export class MeshLambertMaterial extends Material {}
 export class MeshBasicMaterial extends Material {}
 export class LineBasicMaterial extends Material {}
+export class PointsMaterial extends Material {}
 export class ShaderMaterial extends Material {}
 
 export class CanvasTexture {

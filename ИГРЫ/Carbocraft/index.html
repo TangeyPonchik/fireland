@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Carbocraft V1.2.1 — Graphics &amp; Optimization Age!</title>
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<title>Carbocraft v1.2.2: Builder Revolution!</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%237ec850'/%3E%3Crect x='2' y='2' width='5' height='5' fill='%238b6b43'/%3E%3Crect x='9' y='9' width='5' height='5' fill='%238d8d8d'/%3E%3C/svg%3E">
 <style>
   :root {
@@ -153,6 +154,13 @@
   .mm-head-note { font-size: 11.5px; color: var(--muted); }
   .mm-actions { display: flex; gap: 10px; margin-top: 16px; flex-shrink: 0; }
   .btn.small { padding: 10px 14px; font-size: 13.5px; width: auto; flex: 1; }
+  .btn.small.danger {
+    color: #ffd6d6; background: rgba(140,35,45,0.45); border-color: #9c3b48;
+    box-shadow: none;
+  }
+  .btn.small.danger:hover { background: rgba(170,55,55,0.58); }
+  .btn.small.danger.confirm { background: #8e2f3c; border-color: #e17b86; color: #fff; }
+  .settings-danger-note { font-size: 11.5px; line-height: 1.45; color: #c9a2a6; margin-top: 10px; }
 
   /* ===== Вкладки настроек ===== */
   .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--panel-border); margin-bottom: 4px; flex-wrap: wrap; }
@@ -165,6 +173,15 @@
   .tab.active {
     color: var(--text); background: rgba(255,255,255,0.09);
     border-color: var(--panel-border); font-weight: 600;
+  }
+  .tab.tools-tab {
+    color: #e9f8df; border-color: rgba(126,200,80,0.55);
+    background: rgba(98,176,58,0.14); font-weight: 600;
+  }
+  .tab.tools-tab:hover { background: rgba(98,176,58,0.26); color: #fff; }
+  .tab.tools-tab.active {
+    color: #fff; border-color: #8ada5e;
+    background: linear-gradient(180deg, rgba(98,176,58,0.48), rgba(98,176,58,0.24));
   }
   .tabs-body { overflow-y: auto; padding: 6px 2px 2px; flex: 1; min-height: 0; }
 
@@ -387,14 +404,160 @@
     max-width: 90vw; white-space: pre-wrap; display: none;
   }
   #lock-hint.hidden { display: none; }
+
+  /* ===== Carbocraft v1.2.2: Builder Revolution! ===== */
+  :root {
+    --ui-scale: 1;
+    --hud-bg: rgba(10, 14, 20, 0.55);
+    --hud-border: rgba(255, 255, 255, 0.08);
+  }
+  .hidden { display: none !important; }
+  /* До старта мира HUD (прицел, статистика, хотбар) не показываем. */
+  #crosshair, #stats, #hotbar-wrap { display: none; }
+  body.in-game #crosshair { display: block; }
+  body.in-game #stats { display: block; }
+  body.in-game #hotbar-wrap { display: block; }
+  #stats { background: var(--hud-bg); border-color: var(--hud-border); }
+  #hotbar { background: var(--hud-bg); border-color: var(--hud-border); }
+  #photo-bar { background: var(--hud-bg); border-color: var(--hud-border); }
+  /* Масштаб интерфейса: zoom поддерживается Chromium/Firefox и не ломает grid. */
+  .screen .panel { zoom: var(--ui-scale); }
+  #hotbar-wrap { zoom: var(--ui-scale); }
+  #stats { zoom: var(--ui-scale); }
+  #photo-bar { zoom: var(--ui-scale); }
+
+  /* Кнопки инструментов (в инвентаре и фотопанели) */
+  .tool-btn {
+    border: 1px solid rgba(255,255,255,0.16); border-radius: 6px; cursor: pointer;
+    background: rgba(255,255,255,0.08); color: #eef4fa; padding: 6px 8px;
+    font: 600 11.5px/1.15 "Segoe UI", Roboto, system-ui, sans-serif; white-space: nowrap;
+  }
+  .tool-btn:hover:not(:disabled) { background: rgba(255,255,255,0.18); }
+  .tool-btn.active { background: rgba(98,176,58,0.42); border-color: #8ada5e; color: #fff; }
+  .tool-btn:disabled { opacity: .38; cursor: default; }
+  .tool-btn:focus-visible { outline: 2px solid #8ada5e; outline-offset: 1px; }
+
+  /* Инвентарь: поиск и последняя вкладка «Инструменты» */
+  .inv-search {
+    width: 100%; margin-bottom: 10px; padding: 9px 12px; border-radius: 8px;
+    border: 1px solid var(--panel-border); background: #1b222c; color: var(--text);
+    font: 500 13px "Segoe UI", Roboto, system-ui, sans-serif; outline: none;
+  }
+  .inv-search:focus { border-color: #8ada5e; }
+  #inv-grid.builder-mode { display: block; }
+  .builder-panel { display: flex; flex-direction: column; gap: 12px; }
+  .builder-section {
+    background: rgba(255,255,255,0.04); border: 1px solid var(--panel-border);
+    border-radius: 9px; padding: 11px 12px;
+  }
+  .builder-title {
+    font-size: 10.5px; font-weight: 700; letter-spacing: .6px; text-transform: uppercase;
+    color: #8ea0b4; margin-bottom: 8px;
+  }
+  .builder-row { display: flex; flex-wrap: wrap; gap: 7px; }
+  .builder-panel .tool-btn { font-size: 12.5px; padding: 8px 11px; }
+  .builder-note { font-size: 12px; line-height: 1.55; color: var(--muted); margin-top: 8px; }
+  .builder-note b { color: #e7eff8; font-weight: 600; }
+
+  /* Фоторежим */
+  #photo-bar {
+    position: fixed; top: 12px; left: 50%; transform: translateX(-50%);
+    z-index: 14; padding: 8px 12px; border: 1px solid var(--hud-border);
+    border-radius: 10px; box-shadow: 0 8px 26px rgba(0,0,0,0.5);
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: center;
+    max-width: 92vw; pointer-events: auto;
+  }
+  #photo-bar .tool-btn { padding: 7px 11px; }
+  #photo-controls { color: #d4e0ec; font: 500 11.5px/1.3 "Segoe UI", Roboto, sans-serif; }
+  #photo-hint {
+    position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%);
+    z-index: 14; background: rgba(10,14,20,0.82); border: 1px solid var(--hud-border);
+    color: #f4f8fc; border-radius: 7px; padding: 8px 14px; font-size: 12.5px;
+    opacity: 0; transition: opacity .2s; pointer-events: none; max-width: 90vw;
+  }
+  #photo-hint.show { opacity: 1; }
+  body.photo-mode #stats, body.photo-mode #hotbar-wrap, body.photo-mode #crosshair,
+  body.photo-mode #lock-hint, body.photo-mode #item-name {
+    display: none !important;
+  }
+  #lightning-flash {
+    position: fixed; inset: 0; z-index: 6; pointer-events: none;
+    background: #eef5ff; opacity: 0; mix-blend-mode: screen;
+  }
+
+  /* Корзина и версии */
+  .versions-note { font-size: 12.5px; line-height: 1.5; color: #c9d5e1; padding: 2px 2px 8px; }
+  .trash-row { border-style: dashed; opacity: .92; }
+  .version-row { border-left: 3px solid rgba(126,200,80,0.55); }
+  .world-actions { flex-wrap: wrap; justify-content: flex-end; }
+  .world-btn:disabled { opacity: .4; cursor: default; }
+
+  /* Галерея фото */
+  .gallery-grid {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px;
+    overflow-y: auto; flex: 1; min-height: 180px; padding: 4px 2px 10px; align-content: start;
+  }
+  .gallery-card {
+    display: flex; flex-direction: column; gap: 8px; padding: 8px;
+    background: rgba(255,255,255,0.045); border: 1px solid var(--panel-border); border-radius: 9px;
+  }
+  .gallery-card img {
+    width: 100%; aspect-ratio: 16 / 10; object-fit: cover; border-radius: 6px;
+    background: #0c1118; display: block; cursor: zoom-in;
+  }
+  .gallery-meta { font-size: 11px; color: var(--muted); line-height: 1.4; overflow-wrap: anywhere; }
+  .gallery-actions { display: flex; gap: 6px; }
+  .gallery-actions .world-btn, .gallery-actions a.world-btn { flex: 1; text-align: center; text-decoration: none; }
+  @media (max-width: 700px) { .gallery-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+  /* Первичная настройка и обучение */
+  #onboarding { z-index: 30; }
+  .onboard-panel { width: min(680px, 94vw); max-height: 90vh; overflow-y: auto; }
+  .onboard-lead { font-size: 14px; line-height: 1.65; color: #d8e2ec; margin-bottom: 16px; }
+  .onboard-langs { display: flex; gap: 10px; flex-wrap: wrap; margin: 18px 0 4px; }
+  .lang-choice {
+    flex: 1; min-width: 120px; padding: 18px 12px; border-radius: 10px; cursor: pointer;
+    background: rgba(255,255,255,0.06); border: 1px solid var(--panel-border);
+    color: var(--text); font: 700 16px "Segoe UI", Roboto, sans-serif;
+  }
+  .lang-choice:hover { background: rgba(255,255,255,0.12); }
+  .lang-choice.active {
+    background: linear-gradient(180deg, rgba(98,176,58,0.42), rgba(98,176,58,0.2));
+    border-color: #8ada5e; box-shadow: inset 3px 0 0 var(--green);
+  }
+  .onboard-list { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 7px; }
+  .onboard-list li {
+    display: flex; align-items: center; gap: 10px; padding: 8px 10px;
+    background: rgba(255,255,255,0.04); border: 1px solid var(--panel-border); border-radius: 8px;
+    font-size: 12.5px; color: #d6e1ec; line-height: 1.45;
+  }
+  .onboard-list li .keys { flex: 0 0 130px; }
+  .onboard-note {
+    margin-top: 14px; padding: 11px 13px; border-radius: 8px;
+    background: rgba(98,176,58,0.12); border: 1px solid rgba(126,200,80,0.35);
+    color: #dfeed8; font-size: 12.5px; line-height: 1.55;
+  }
+  #onboard-step-label { font: 600 11px ui-monospace, Consolas, monospace; color: #8ea0b4; }
+  #onboard-step-2 .setrow { padding-left: 0; padding-right: 0; }
+
+  /* Дальтоники: активные элементы получают не только цвет, но и рамку. */
+  body.colorblind-mode .tool-btn.active,
+  body.colorblind-mode .tab.active,
+  body.colorblind-mode .quality-option.active,
+  body.colorblind-mode .slot.active {
+    outline: 2px solid #ffd84d; outline-offset: 1px;
+  }
+  body.colorblind-mode .world-row.current { border-style: double; border-width: 3px; }
+  body.colorblind-mode #item-name { border: 1px solid #ffd84d; }
 </style>
 </head>
 <body>
 
+<div id="lightning-flash"></div>
 <div id="crosshair"></div>
-<div id="stats"></div>
+<div id="stats" data-i18n-skip></div>
 
-<div id="lock-hint" class="hidden"
+<div id="lock-hint" class="hidden" data-i18n-skip
      style="position:fixed;left:50%;top:16%;transform:translateX(-50%);z-index:8;
             background:rgba(10,14,20,.92);border:1px solid rgba(255,255,255,.18);
             color:#f0f0f0;padding:10px 16px;border-radius:8px;font-size:13px;">
@@ -402,19 +565,29 @@
 </div>
 
 <div id="hotbar-wrap">
-  <div id="item-name"></div>
-  <div id="hotbar"></div>
+  <div id="item-name" data-i18n-skip></div>
+  <div id="hotbar" data-i18n-skip></div>
 </div>
+
+<!-- Фоторежим -->
+<div id="photo-bar" class="hidden" data-i18n-skip>
+  <span id="photo-controls"></span>
+  <button type="button" class="tool-btn" id="btn-photo-export" title="F2">Экспорт PNG</button>
+  <button type="button" class="tool-btn" id="btn-photo-exit" title="P / Esc">Выйти</button>
+</div>
+<div id="photo-hint" data-i18n-skip></div>
 
 <!-- ===== ГЛАВНОЕ МЕНЮ (до генерации мира) ===== -->
 <div id="mainmenu" class="screen">
   <div class="panel mm-panel">
     <div class="mm-logo">Carbo<b>craft</b></div>
     <div class="mm-tag">воксельная песочница</div>
-    <div class="mm-version" id="mm-version">загрузка…</div>
+    <div class="mm-version" id="mm-version" data-i18n-skip>загрузка…</div>
     <div class="mm-buttons">
       <div class="btn mm-btn mm-primary" id="mm-play">Играть</div>
       <div class="btn mm-btn secondary" id="mm-worlds">Миры</div>
+      <div class="btn mm-btn secondary" id="mm-gallery">Галерея</div>
+      <div class="btn mm-btn secondary" id="mm-onboard">Обучение</div>
       <div class="btn mm-btn secondary" id="mm-settings">Настройки</div>
       <div class="btn mm-btn secondary" id="mm-about">Об игре</div>
     </div>
@@ -430,9 +603,108 @@
       <div class="mm-head-note">сохранённые миры · название = дата и время создания</div>
     </div>
     <div class="worlds-body" id="worlds-list"></div>
+    <div id="trash-panel" class="hidden">
+      <div class="worlds-body" id="trash-list"></div>
+      <div class="mm-actions">
+        <div class="btn small secondary" id="trash-clear" style="margin-top:0">Очистить корзину</div>
+      </div>
+    </div>
     <div class="mm-actions">
+      <div class="btn small secondary" id="worlds-trash" style="margin-top:0">Корзина</div>
       <div class="btn small" id="worlds-new">Новый мир</div>
       <div class="btn small primary" id="worlds-back">Назад</div>
+    </div>
+  </div>
+</div>
+
+<!-- ===== ВЕРСИИ МИРА ===== -->
+<div id="versions" class="screen hidden">
+  <div class="panel worlds-panel">
+    <div class="mm-head">
+      <h2>Настройки версий мира</h2>
+      <div class="mm-head-note" id="versions-world-name"></div>
+    </div>
+    <div class="worlds-body" id="versions-list"></div>
+    <div class="mm-actions">
+      <div class="btn small" id="version-save">Сохранить версию</div>
+      <div class="btn small primary" id="versions-back">Назад к мирам</div>
+    </div>
+  </div>
+</div>
+
+<!-- ===== ГАЛЕРЕЯ ФОТО ===== -->
+<div id="gallery" class="screen hidden">
+  <div class="panel worlds-panel">
+    <div class="mm-head">
+      <h2>Галерея</h2>
+      <div class="mm-head-note">последние 12 снимков · PNG с водяным знаком сида</div>
+    </div>
+    <div id="gallery-grid" class="gallery-grid"></div>
+    <div class="mm-actions">
+      <div class="btn small secondary" id="gallery-clear" style="margin-top:0">Очистить галерею</div>
+      <div class="btn small primary" id="gallery-back">Назад</div>
+    </div>
+  </div>
+</div>
+
+<!-- ===== ПЕРВИЧНАЯ НАСТРОЙКА И ОБУЧЕНИЕ ===== -->
+<div id="onboarding" class="screen hidden">
+  <div class="panel onboard-panel">
+    <div class="mm-head">
+      <h2>Добро пожаловать в Carbocraft</h2>
+      <div id="onboard-step-label" data-i18n-skip>Шаг 1 из 3</div>
+    </div>
+    <div id="onboard-step-1" class="onboard-step">
+      <p class="onboard-lead">
+        Давайте быстро всё настроим: выберите язык, графику и управление, а затем посмотрите,
+        как строить, летать и делать эффектные снимки. Настройки потом можно изменить в любой момент.
+      </p>
+      <div class="onboard-langs">
+        <button type="button" class="lang-choice" data-onboard-lang="ru">Русский</button>
+        <button type="button" class="lang-choice" data-onboard-lang="en">English</button>
+        <button type="button" class="lang-choice" data-onboard-lang="zh">中文</button>
+      </div>
+      <p class="onboard-note">
+        Язык, качество графики и чувствительность мыши сохранятся в настройках. Обучение можно
+        открыть снова кнопкой «Обучение» в главном меню.
+      </p>
+    </div>
+    <div id="onboard-step-2" class="onboard-step hidden">
+      <p class="onboard-lead">Выберите комфортную графику и чувствительность мыши — это займёт пару секунд.</p>
+      <div class="setrow">
+        <div><div class="set-label">Качество графики</div><div class="set-hint">На слабом компьютере начните с «Низкого» или «Среднего».</div></div>
+        <div class="set-ctrl"><select id="onboard-quality" data-i18n-skip></select></div>
+      </div>
+      <div class="setrow">
+        <div><div class="set-label">Чувствительность мыши</div><div class="set-hint">Можно точно подстроить позже в настройках управления.</div></div>
+        <div class="set-ctrl"><input id="onboard-sensitivity" type="range" min="0.2" max="3" step="0.05" value="1"><div id="onboard-sens-val" class="set-val" data-i18n-skip>1.00</div></div>
+      </div>
+      <div class="setrow">
+        <div><div class="set-label">Инверсия мыши по вертикали</div><div class="set-hint">Включите, если привыкли, что движение мыши вверх опускает взгляд.</div></div>
+        <div class="set-ctrl"><label class="switch"><input id="onboard-invert" type="checkbox"><span class="track"></span><span class="knob"></span></label></div>
+      </div>
+    </div>
+    <div id="onboard-step-3" class="onboard-step hidden">
+      <p class="onboard-lead">Короткая шпаргалка перед первым шагом в мир:</p>
+      <ul class="onboard-list">
+        <li><span class="keys"><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd></span><span>идти, <kbd>Пробел</kbd> — прыжок, двойной пробел — полёт</span></li>
+        <li><span class="keys"><kbd>ЛКМ</kbd> / <kbd>ПКМ</kbd></span><span>ломать и ставить блоки; <kbd>E</kbd> — инвентарь</span></li>
+        <li><span class="keys"><kbd>E</kbd> → Инструменты</span><span>кисть, заливка, регион, симметрия, undo/redo и копирование</span></li>
+        <li><span class="keys"><kbd>F</kbd> <kbd>B</kbd> <kbd>R</kbd> <kbd>M</kbd></span><span>быстрый выбор заливки, кисти, региона и симметрии</span></li>
+        <li><span class="keys"><kbd>СКМ</kbd></span><span>пипетка — взять блок под прицелом в активный слот</span></li>
+        <li><span class="keys"><kbd>P</kbd> / <kbd>Esc</kbd></span><span>фоторежим со свободной камерой и экспортом PNG</span></li>
+      </ul>
+      <p class="onboard-note">
+        Совет строителя: выделите регион двумя кликами, нажмите <kbd>C</kbd>, наведите прицел
+        на место и нажмите <kbd>V</kbd>. Ошибку отменит <kbd>Ctrl+Z</kbd>.
+      </p>
+    </div>
+    <div class="mm-actions" id="onboard-actions" data-i18n-skip>
+      <div class="btn small secondary" id="onboard-skip" style="margin-top:0">Пропустить</div>
+      <div class="btn small secondary" id="onboard-back" style="margin-top:0">Назад</div>
+      <div class="btn small primary" id="onboard-next">Далее</div>
+      <div class="btn small primary hidden" id="onboard-finish">Создать первый мир</div>
+      <div class="btn small secondary hidden" id="onboard-menu" style="margin-top:0">В главное меню</div>
     </div>
   </div>
 </div>
@@ -446,7 +718,9 @@
     </div>
     <div class="tabs" id="settings-tabs"></div>
     <div class="tabs-body" id="settings-body"></div>
+    <div class="settings-danger-note" id="reset-progress-note">Сброс прогресса удалит все миры, корзину, версии и галерею фото. Настройки останутся.</div>
     <div class="mm-actions">
+      <div class="btn small danger" id="st-reset-progress" data-i18n-skip>Сбросить прогресс</div>
       <div class="btn small" id="st-reset">Сбросить всё</div>
       <div class="btn small primary" id="st-back">Назад</div>
     </div>
@@ -458,7 +732,7 @@
   <div class="panel mm-panel wide">
     <div class="mm-head">
       <h2>Об игре</h2>
-      <div class="mm-head-note">Carbocraft V1.2.1: Graphics &amp; Optimization Age!</div>
+      <div class="mm-head-note">Carbocraft v1.2.2: Builder Revolution!</div>
     </div>
     <div class="about-body">
       <p class="about-lead">
@@ -485,13 +759,13 @@
         <div class="about-card">
           <div class="ac-title">Мир</div>
           <div class="ac-text">
-            Сид <span id="about-seed">—</span>. Процедурный шум даёт континенты, биомы
+            Сид <span id="about-seed" data-i18n-skip>—</span>. Процедурный шум даёт континенты, биомы
             и пещеры. Изменения блоков сохраняются в браузере.
           </div>
         </div>
         <div class="about-card">
           <div class="ac-title">Содержимое</div>
-          <div class="ac-text" id="about-stats">—</div>
+          <div class="ac-text" id="about-stats" data-i18n-skip>—</div>
         </div>
       </div>
 
@@ -504,7 +778,7 @@
           <li><b>Свет факелов</b> — точечный, тёплый: свет заливается по объёму (BFS) и угасает на 15 блоков, как в MC.</li>
           <li><b>Постобработка</b> — HDR, плёночная кривая, свечение источников, насыщенность и виньетка.</li>
           <li><b>Качество</b> — пять пресетов от «Ужасного» до «Ультра»: меняют дальность, тени, разрешение и эффекты; после выбора параметры можно крутить вручную.</li>
-          <li><b>Сохранение</b> — каждый мир хранит свои правки блоков в localStorage; список миров с датами создания доступен в разделе «Миры».</li>
+          <li><b>Сохранение</b> — миры, правки блоков и состояние игрока хранятся в IndexedDB; перед перезаписью создаются версии, удалённые миры попадают в корзину, а фото — в галерею.</li>
           <li><b>Вода</b> — клеточная симуляция с уровнями: растекается, падает, высыхает без источника.</li>
         </ul>
       </div>
@@ -519,11 +793,16 @@
           <tr><td><kbd>Shift</kbd></td><td>присесть (не даст свалиться с края блока); в полёте — снижение; на лестнице — спуск</td></tr>
           <tr><td><kbd>Ctrl</kbd></td><td>тоже присесть (старая привычка)</td></tr>
           <tr><td><kbd>Пробел</kbd> / <kbd>W</kbd> у лестницы</td><td>залезть по лестнице</td></tr>
-          <tr><td><kbd>ЛКМ</kbd></td><td>держать — ломать блок (у камня дольше); кольцо показывает прогресс</td></tr>
-          <tr><td><kbd>ПКМ</kbd></td><td>поставить блок; на двери — открыть/закрыть, на ступени/кровати — повернуть; держать — ставить подряд</td></tr>
-          <tr><td><kbd>E</kbd></td><td>инвентарь</td></tr>
+          <tr><td><kbd>ЛКМ</kbd></td><td>ломать блок (держать) или применить инструмент; в фоторежиме — удерживать для обзора</td></tr>
+          <tr><td><kbd>ПКМ</kbd></td><td>поставить блок; повернуть дверь/ступени/кровать; в режиме инструмента — вернуться к сборке</td></tr>
+          <tr><td><kbd>СКМ</kbd></td><td>пипетка — взять блок под прицелом в активный слот</td></tr>
+          <tr><td><kbd>E</kbd></td><td>инвентарь; последняя вкладка — «Инструменты строителя»</td></tr>
+          <tr><td><kbd>F</kbd> / <kbd>B</kbd> / <kbd>R</kbd> / <kbd>M</kbd></td><td>заливка / кисть / регион / симметрия</td></tr>
+          <tr><td><kbd>C</kbd> / <kbd>V</kbd></td><td>скопировать выделенный регион / вставить его по ЛКМ</td></tr>
+          <tr><td><kbd>Ctrl+Z</kbd> / <kbd>Ctrl+Y</kbd></td><td>отменить / повторить операцию инструмента (обычное ломание не отменяется)</td></tr>
+          <tr><td><kbd>P</kbd></td><td>фоторежим: HUD скрыт, свободная камера, F2 — экспорт PNG, P или Esc — выход</td></tr>
           <tr><td><kbd>1</kbd>–<kbd>9</kbd> / колесо</td><td>выбор блока в хотбаре</td></tr>
-          <tr><td><kbd>Esc</kbd></td><td>пауза</td></tr>
+          <tr><td><kbd>Esc</kbd></td><td>выйти из режима инструмента / закрыть инвентарь / пауза</td></tr>
         </table>
       </div>
     </div>
@@ -540,6 +819,8 @@
     <div class="subtitle">Carbocraft</div>
     <div class="btn" id="btn-resume">Продолжить</div>
     <div class="btn secondary" id="btn-save">Сохранить мир</div>
+    <div class="btn secondary" id="btn-photo">Фоторежим</div>
+    <div class="btn secondary" id="btn-pause-gallery">Галерея</div>
     <div class="btn secondary" id="btn-pause-settings">Настройки</div>
     <div class="btn secondary" id="btn-pause-about">Об игре</div>
     <div class="btn secondary" id="btn-exit-main">Выйти в главное меню</div>
@@ -554,7 +835,7 @@
       <h2>Инвентарь</h2>
       <span>клик — положить в активный слот</span>
     </div>
-    <div id="inv-grid"></div>
+    <div id="inv-grid" data-i18n-skip></div>
     <div class="inv-foot">Блоки бесконечные · <kbd>E</kbd> закрыть · <kbd>Esc</kbd> пауза</div>
   </div>
 </div>
@@ -562,13 +843,28 @@
 <div id="loading" class="hidden">
   <div>
     <div class="ld-title">Carbo<b>craft</b></div>
-    <div class="ld-msg" id="ld-msg">Генерация мира…</div>
+    <div class="ld-msg" id="ld-msg" data-i18n-skip>Генерация мира…</div>
     <div class="ld-track"><div class="ld-bar" id="ld-bar"></div></div>
     <div class="ld-pct" id="ld-pct">0%</div>
   </div>
 </div>
 
-<div id="err"></div>
+<div id="err" data-i18n-skip></div>
+
+<!-- Цветовые матрицы для прямого (без постобработки) режима -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <filter id="cb-protanopia" color-interpolation-filters="sRGB">
+      <feColorMatrix type="matrix" values="0.567 0.433 0 0 0  0.558 0.442 0 0 0  0 0.242 0.758 0 0  0 0 0 1 0"/>
+    </filter>
+    <filter id="cb-deuteranopia" color-interpolation-filters="sRGB">
+      <feColorMatrix type="matrix" values="0.625 0.375 0 0 0  0.7 0.3 0 0 0  0 0.3 0.7 0 0  0 0 0 1 0"/>
+    </filter>
+    <filter id="cb-tritanopia" color-interpolation-filters="sRGB">
+      <feColorMatrix type="matrix" values="0.95 0.05 0 0 0  0 0.433 0.567 0 0  0 0.475 0.525 0 0  0 0 0 1 0"/>
+    </filter>
+  </defs>
+</svg>
 
 <script type="importmap">
 {
@@ -587,13 +883,17 @@
   // Видимая диагностика прямо на экране: пока не заведётся — видно, на каком шаге застряло
   const dbg = document.getElementById('ld-msg');
   window.__dbg = (t) => { if (dbg) dbg.textContent = t; };
-  window.__dbg('Загрузка модулей…');
+  window.__dbg('Инициализация хранилища…');
 
-  import('./src/main.js')
+  // Сначала хранилище (IndexedDB + перенос старых данных из localStorage),
+  // затем main.js: он читает настройки/реестр миров/правки синхронно при загрузке.
+  import('./src/storage.js?v=1222a')
+    .then((m) => m.initStorage())
+    .then(() => { window.__dbg('Загрузка модулей…'); return import('./src/main.js?v=1222a'); })
     .then(() => window.__dbg('Модули загружены'))
     .catch((e) => {
       window.__dbg('Не удалось загрузить игру');
-      window.showError('Ошибка загрузки модулей: ' + (e && e.message ? e.message : e));
+      window.showError('Ошибка загрузки игры: ' + (e && e.message ? e.message : e));
       console.error(e);
     });
 </script>
