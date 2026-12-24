@@ -582,22 +582,8 @@ section('Регрессии по жалобам');
   check('в мире есть глубинный камень', seen.has(B.DEEPSLATE));
 }
 
-// Текстуры лежат рядом в PNG (assets/) и совпадают с генератором.
-{
-  const fs = await import('node:fs');
-  const dir = new URL('../assets/', import.meta.url);
-  const names = Object.keys(TILES);
-  const missing = [];
-  for (const n of names) {
-    try { fs.statSync(new URL(n + '.png', dir)); } catch { missing.push(n); }
-  }
-  check('у каждого тайла есть PNG в assets/', missing.length === 0, missing.join(','));
-  // PNG — это RGBA 16×16; читаем заголовок IHDR, чтобы не тащить png-парсер.
-  const one = fs.readFileSync(new URL('grass_top.png', dir));
-  const w = one.readUInt32BE(16), h = one.readUInt32BE(20);
-  check('PNG-тайл 16×16 RGBA', w === TILE && h === TILE && one[24] === 8 && one[25] === 6, `${w}×${h}`);
-  check('исходники текстур рисуются кодом (export-sprites)', fs.existsSync(new URL('../tools/export-sprites.mjs', import.meta.url)));
-}
+// PNG-копии в assets/ не нужны: игра использует только процедурный атлас,
+// который проверяется выше (все тайлы нарисованы и лежат в своих ячейках).
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

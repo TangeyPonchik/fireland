@@ -3,14 +3,14 @@
 // умолчание. UI не знает о деталях — он строит контролы из этого описания,
 // а apply*() в main.js применяет значения к реальным объектам движка.
 
-import { storage } from './storage.js?v=1300e';
+import { storage } from './storage.js?v=1310';
 
 // v5: переделан свет и цвет (HDR + bloom, факелы тёплые точечные), добавлен
 //     день/ночь и масштаб картинки. Ключ намеренно не менялся в v1.2.1:
 //     новые поля качества имеют безопасные значения по умолчанию, поэтому
 //     сохранённые настройки игроков продолжают работать.
 export const SETTINGS_KEY = 'carbocraft3:settings:v5';
-export const GAME_VERSION = 'v1.3: Wild Biomes!';
+export const GAME_VERSION = 'v1.3.1: Hot World';
 
 // Пять пресетов качества. profile — связанные параметры, которые пресет
 // выставляет при выборе; после этого их снова можно менять вручную.
@@ -139,7 +139,7 @@ export const SETTINGS = {
 
   // ---------- Интерфейс ----------
   language:     { group: 'interface', label: 'Язык', type: 'select', def: 'ru',
-                  options: [{ value: 'ru', label: 'Русский' }, { value: 'en', label: 'English' }, { value: 'zh', label: '中文' }],
+                  options: [{ value: 'ru', label: 'Русский' }, { value: 'en', label: 'English' }, { value: 'zh', label: '中文' }, { value: 'hi', label: 'हिन्दी' }],
                   hint: 'язык меню, подсказок и названий блоков' },
   uiScale:      { group: 'interface', label: 'Масштаб интерфейса', type: 'range', min: 0.8, max: 1.5, step: 0.05, def: 1, hint: 'размер меню, панелей и HUD' },
   showHud:      { group: 'interface', label: 'Показывать FPS и координаты', type: 'toggle', def: true },

@@ -1,7 +1,7 @@
 // Внутриигровая галерея экспортированных фото. PNG с водяным знаком сида
 // хранится как data URL; последние GALLERY_LIMIT снимков доступны из меню.
 
-import { storage as defaultStorage } from './storage.js?v=1300e';
+import { storage as defaultStorage } from './storage.js?v=1310';
 
 export const GALLERY_KEY = 'carbocraft3:gallery:v1';
 export const GALLERY_LIMIT = 12;

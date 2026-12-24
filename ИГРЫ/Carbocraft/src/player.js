@@ -1,8 +1,8 @@
 // Игрок: плавное управление в духе Minecraft — инерция, ускорение, приседание.
 
 import * as THREE from 'three';
-import { isSolid, B, isClimbable, collisionBoxes, shapeOf } from './blocks.js?v=1300e';
-import { HEIGHT } from './world.js?v=1300e';
+import { isSolid, B, isClimbable, collisionBoxes, shapeOf } from './blocks.js?v=1310';
+import { HEIGHT } from './world.js?v=1310';
 
 const WATER_ID = B.WATER;
 // Скорость лазанья по лестнице (как в MC: ~2.35 блока/сек вверх, вниз

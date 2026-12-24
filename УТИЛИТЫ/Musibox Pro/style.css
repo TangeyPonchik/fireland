@@ -435,3 +435,96 @@ body.no-scroll{overflow:hidden}
 ::-webkit-scrollbar-track{background:transparent}
 ::-webkit-scrollbar-thumb{background:rgba(255,255,255,.15);border-radius:4px}
 ::-webkit-scrollbar-thumb:hover{background:rgba(255,255,255,.25)}
+.btn--ghost.active{
+  background:linear-gradient(180deg,#6ee7ff,#0891b2);
+  color:#001a24;border-color:#6ee7ff;
+  box-shadow:0 4px 14px rgba(110,231,255,.3);
+}
+
+/* Auto scene switch */
+.scene-auto{
+  width:38px;height:38px;border-radius:10px;flex-shrink:0;
+  background:rgba(255,255,255,.06);
+  border:1px solid rgba(255,255,255,.12);
+  font-size:16px;cursor:pointer;
+  transition:all .18s;line-height:1;padding:0;
+}
+.scene-auto:hover{background:rgba(255,255,255,.12)}
+.scene-auto.on{
+  background:linear-gradient(180deg,#f472b6,#be185d);
+  border-color:#f472b6;
+  box-shadow:0 4px 14px rgba(244,114,182,.35);
+  animation:auto-pulse 1.6s infinite;
+}
+@keyframes auto-pulse{
+  0%,100%{box-shadow:0 4px 14px rgba(244,114,182,.35)}
+  50%{box-shadow:0 4px 24px rgba(244,114,182,.7)}
+}
+@media(max-width:640px){
+  .scene-auto{width:34px;height:34px;font-size:14px}
+}
+
+/* Export popup */
+.export-popup{
+  position:fixed;inset:0;z-index:3000;
+  background:rgba(10,10,20,.9);backdrop-filter:blur(6px);
+  display:flex;align-items:center;justify-content:center;
+  padding:20px;animation:fade-in .2s;
+}
+.export-popup__inner{
+  background:linear-gradient(160deg,#15152a,#0d0d1f);
+  border:1px solid rgba(255,255,255,.14);
+  border-radius:22px;padding:24px;
+  max-width:560px;width:100%;
+  display:flex;flex-direction:column;gap:16px;
+  box-shadow:0 24px 80px rgba(0,0,0,.8);
+  animation:popup-in .3s cubic-bezier(.34,1.3,.64,1) both;
+}
+.export-popup__title{
+  font-size:20px;font-weight:900;margin:0;text-align:center;
+  background:linear-gradient(90deg,#6ee7ff,#a78bfa,#f472b6);
+  -webkit-background-clip:text;background-clip:text;color:transparent;
+}
+.export-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.export-card{
+  position:relative;overflow:hidden;
+  border:1px solid rgba(255,255,255,.12);border-radius:14px;
+  padding:14px;background:rgba(255,255,255,.04);
+  cursor:pointer;text-align:left;color:#f5f5f7;font-family:inherit;
+  display:flex;flex-direction:column;gap:4px;min-height:110px;
+  transition:transform .18s,box-shadow .18s,border-color .18s;
+  animation:card-in .45s cubic-bezier(.34,1.3,.64,1) both;
+}
+.export-card:nth-child(2){animation-delay:.06s}
+.export-card:nth-child(3){animation-delay:.12s}
+.export-card:nth-child(4){animation-delay:.18s}
+@keyframes card-in{0%{opacity:0;transform:translateY(14px) scale(.95)}100%{opacity:1;transform:translateY(0) scale(1)}}
+.export-card:hover{transform:translateY(-2px);border-color:rgba(110,231,255,.5);box-shadow:0 8px 24px rgba(0,0,0,.5)}
+.export-card--rendering{border-color:#22d3ee;cursor:wait}
+.export-card--done{border-color:#22c55e;background:rgba(34,197,94,.08)}
+.export-card--done:hover{border-color:#22c55e;box-shadow:0 8px 24px rgba(34,197,94,.25)}
+.export-card--error{border-color:#f87171;background:rgba(248,113,113,.08)}
+.export-card__icon{font-size:22px}
+.export-card__name{font-size:13px;font-weight:900;letter-spacing:.5px}
+.export-card__name span{opacity:.45;font-weight:700}
+.export-card__desc{font-size:11px;opacity:.55;line-height:1.4}
+.export-card__status{font-size:11px;font-weight:800;margin-top:auto}
+.export-card--done .export-card__status{color:#4ade80}
+.export-card--error .export-card__status{color:#f87171}
+.export-card--rendering .export-card__status{color:#22d3ee}
+.export-card__progress{position:absolute;left:0;bottom:0;width:100%;height:3px;background:rgba(255,255,255,.08)}
+.export-card__progress i{display:block;height:100%;background:linear-gradient(90deg,#6ee7ff,#f472b6);transition:width .15s}
+.export-import{
+  border-top:1px dashed rgba(255,255,255,.12);
+  padding-top:12px;display:flex;flex-direction:column;gap:8px;align-items:center;
+}
+.export-import__btn{
+  padding:9px 16px;border-radius:10px;
+  background:rgba(255,255,255,.06);
+  border:1px solid rgba(255,255,255,.15);
+  color:#f5f5f7;font-size:12px;font-weight:800;
+  cursor:pointer;font-family:inherit;transition:all .15s;
+}
+.export-import__btn:hover{background:rgba(255,255,255,.12)}
+.export-import__msg{font-size:12px;min-height:16px;text-align:center;opacity:.8}
+@media(max-width:520px){.export-grid{grid-template-columns:1fr}}

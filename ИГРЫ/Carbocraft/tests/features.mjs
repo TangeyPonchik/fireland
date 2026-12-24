@@ -273,10 +273,14 @@ check('язык по умолчанию — русский, диапазоны �
   defaults().language === 'ru' && SETTINGS.uiScale.min <= 0.8 && SETTINGS.uiScale.max >= 1.5
   && SETTINGS.hudContrast.max >= 2);
 const enDict = getDictionary('en'), zhDict = getDictionary('zh');
-check('словари EN и ZH покрывают ключевые подписи настроек',
-  !!enDict['Язык'] && !!zhDict['Язык'] && !!enDict['Режим для дальтоников'] && !!zhDict['Масштаб интерфейса']);
-check('настройки языка используют строковые значения select',
-  SETTINGS.language.options.map((o) => o.value).join(',') === 'ru,en,zh');
+const hiDict = getDictionary('hi');
+setLanguage('hi');
+check('словари EN, ZH и HI покрывают ключевые подписи настроек',
+  !!enDict['Язык'] && !!zhDict['Язык'] && !!hiDict['Язык'] && !!enDict['Режим для дальтоников']
+  && !!zhDict['Масштаб интерфейса'] && tr('Играть') === 'खेलें' && tr('камень') === 'पत्थर');
+setLanguage('ru');
+check('настройки языка используют строковые значения select, включая hi',
+  SETTINGS.language.options.map((o) => o.value).join(',') === 'ru,en,zh,hi');
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

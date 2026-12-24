@@ -1,11 +1,15 @@
-// Локализация Carbocraft (RU / EN / ZH). Ключи словаря — русские исходные
+// Локализация Carbocraft (RU / EN / ZH / HI). Ключи словаря — русские исходные
 // строки интерфейса: так проще не разминуться с разметкой и старыми модулями.
 // Для статического HTML используется обход текстовых узлов (translateDom).
+
+import { EN_V131, ZH_V131 } from './i18n-v131.js?v=1310';
+import { HI_OVERRIDES } from './i18n-hi.js?v=1310';
 
 export const LANGUAGES = [
   { value: 'ru', label: 'RU' },
   { value: 'en', label: 'EN' },
   { value: 'zh', label: '中文' },
+  { value: 'hi', label: 'हिन्दी' },
 ];
 export const LANGUAGE_CODES = LANGUAGES.map((l) => l.value);
 
@@ -590,7 +594,10 @@ const ZH = {
   '/pos, /seed — позиция и сид; /clear — очистить консоль': '/pos、/seed —— 位置与种子；/clear —— 清空控制台',
 };
 
-const DICTS = { ru: null, en: EN, zh: ZH };
+// Хинди собирается из английской базы (чтобы ни один технический ключ не
+// остался на русском) и полного набора хинди-переводов поверх неё.
+const HI = { ...EN, ...EN_V131, ...HI_OVERRIDES };
+const DICTS = { ru: null, en: { ...EN, ...EN_V131 }, zh: { ...ZH, ...ZH_V131 }, hi: HI };
 let current = 'ru';
 const originals = new WeakMap();
 const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'TEXTAREA', 'NOSCRIPT', 'CODE']);

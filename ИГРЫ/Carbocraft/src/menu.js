@@ -3,10 +3,10 @@
 
 import {
   SETTINGS, GROUPS, QUALITY_PRESETS, defaults, load, save, resetSaved, applyQualityPreset, GAME_VERSION,
-} from './settings.js?v=1300e';
-import { tr, tf, translateDom, getLanguage } from './i18n.js?v=1300e';
-import { loadVersions } from './versions.js?v=1300e';
-import { storage } from './storage.js?v=1300e';
+} from './settings.js?v=1310';
+import { tr, tf, translateDom, getLanguage } from './i18n.js?v=1310';
+import { loadVersions } from './versions.js?v=1310';
+import { storage } from './storage.js?v=1310';
 
 const $ = (id) => document.getElementById(id);
 const ONBOARDED_KEY = 'carbocraft3:onboarded:v1';
@@ -710,9 +710,11 @@ export function createMenuUI({
 
   function versionLabel() {
     const n = getStats().blocks;
-    if (getLanguage() === 'en') return `${GAME_VERSION} · ${n} blocks`;
-    if (getLanguage() === 'zh') return `${GAME_VERSION} · ${n} 种方块`;
-    return `${GAME_VERSION} · ${n} ${plural(n, 'блок', 'блока', 'блоков')}`;
+    const version = tr(GAME_VERSION);
+    if (getLanguage() === 'en') return `${version} · ${n} blocks`;
+    if (getLanguage() === 'zh') return `${version} · ${n} 种方块`;
+    if (getLanguage() === 'hi') return `${version} · ${n} ब्लॉक`;
+    return `${version} · ${n} ${plural(n, 'блок', 'блока', 'блоков')}`;
   }
 
   // ---------- Кнопки ----------
@@ -794,7 +796,7 @@ export function createMenuUI({
   for (const btn of onboardLangBtns) {
     btn.addEventListener('click', () => {
       const lang = btn.getAttribute('data-onboard-lang');
-      values.language = ['ru', 'en', 'zh'].includes(lang) ? lang : 'ru';
+      values.language = ['ru', 'en', 'zh', 'hi'].includes(lang) ? lang : 'ru';
       commit();
       refreshOnboardingLanguage();
     });

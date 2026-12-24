@@ -1,10 +1,10 @@
 import * as THREE from 'three';
-import { CHUNK, HEIGHT } from './world.js?v=1300e';
+import { CHUNK, HEIGHT } from './world.js?v=1310';
 import {
   B, BLOCKS, isLiquid, isPlant, isTransparent, isGlass, tileFor, shades, lightOf,
   shapeOf, occludes, isDoor, isDoorTop, doorHitAbox, shapeBoxes, collisionBoxes,
   DIRS_WALL,
-} from './blocks.js?v=1300e';
+} from './blocks.js?v=1310';
 
 // Грани куба. n — нормаль, face — имя тайла (top/side/bottom), corners — 4 угла
 // в порядке обхода против часовой стрелки при взгляде снаружи, shade —
@@ -76,13 +76,14 @@ function isFullCube(id) {
 }
 
 export function buildChunkGeometry(world, chunk, atlas, biomeTints) {
-  // 5 буферов: непрозрачный, прозрачный (листва/забор/лестница), растения
-  // (цветы/трава/факелы), стекло, вода.
+  // 6 буферов: непрозрачный, прозрачный (листва/забор/лестница), растения
+  // (цветы/трава/факелы), стекло, вода, лава.
   const opaque = { pos: [], uv: [], col: [], light: [], idx: [], nrm: [] };
   const trans = { pos: [], uv: [], col: [], light: [], idx: [], nrm: [] };
   const plants = { pos: [], uv: [], col: [], light: [], idx: [], nrm: [] };
   const glass = { pos: [], uv: [], col: [], light: [], idx: [], nrm: [] };
   const water = { pos: [], uv: [], col: [], light: [], idx: [], nrm: [] };
+  const lava = { pos: [], uv: [], col: [], light: [], idx: [], nrm: [] };
 
   // true, если часть граней пропущена из-за отсутствия соседних чанков.
   let needsNeighbors = false;
@@ -115,7 +116,7 @@ export function buildChunkGeometry(world, chunk, atlas, biomeTints) {
     return !!world.getChunk(cx, cz);
   };
 
-  const biomeName = ['beach', 'plains', 'forest', 'desert', 'snow', 'mountains', 'ice_caves', 'jungle', 'volcanic'];
+  const biomeName = ['beach', 'plains', 'forest', 'desert', 'snow', 'mountains', 'ice_caves', 'jungle', 'volcanic', 'lava_sea'];
   const tintOf = (lx, lz, kind) => {
     const idx = (lz * CHUNK + lx);
     const bname = biomeName[chunk.biome ? chunk.biome[idx] : 1] || 'plains';
@@ -124,6 +125,7 @@ export function buildChunkGeometry(world, chunk, atlas, biomeTints) {
   };
 
   const waterH = buildWaterHeights(world, chunk);
+  const lavaH = buildLiquidHeights(world, chunk, B.LAVA);
 
   // Свет источника в блоке (0..15). За границей чанка — читаем у мира.
   const lightAt = (lx, ly, lz) => {
@@ -387,9 +389,10 @@ export function buildChunkGeometry(world, chunk, atlas, biomeTints) {
 
   // ---------- Обычный куб (полный блок, стекло, вода) ----------
   const emitCube = (x, y, z, id, target, tint) => {
-    const isWater = id === B.WATER;
+    const isFluid = id === B.WATER || id === B.LAVA;
+    const heights = id === B.LAVA ? lavaH : waterH;
     const isGls = isGlass(id);
-    const topH = isWater ? (waterH.surfaceAt(x, y, z) ?? WATER_TOP) : 1;
+    const topH = isFluid ? (heights.surfaceAt(x, y, z) ?? WATER_TOP) : 1;
     const selfLit = lightOf(id) > 0;
     const transSelf = isTransparent(id) && !isGls;
     const ts = tileSetOf(id);
@@ -403,18 +406,20 @@ export function buildChunkGeometry(world, chunk, atlas, biomeTints) {
       const nb = get(nx, ny, nz);
       // полный куб перед нами закрывает грань
       if (isFullCube(nb)) continue;
-      let waterBase = 0;
-      if (isWater) {
+      let fluidBase = 0;
+      if (isFluid) {
         if (nb === id) {
-          const nbH = waterH.surfaceAt(nx, ny, nz);
+          const nbH = heights.surfaceAt(nx, ny, nz);
           // Между соседними клетками одной воды горизонтальная грань не
           // нужна. На боковом уступе рисуем только полосу над поверхностью
           // нижнего соседа, иначе внутри воды видны лишние плоскости.
           if (f.n[1] !== 0) continue;
           if (nbH === null || nbH >= topH - 1e-4) continue;
-          waterBase = Math.max(0, nbH);
+          fluidBase = Math.max(0, nbH);
         } else if (boxFaceClosed(x, y, z, f)) continue;
-        else if (transSelf && isTransparent(nb) && nb !== B.AIR && !isPlant(nb)) continue;
+        // Вода и лава на границе рисуют обе поверхности: невидимая стенка
+        // между жидкостями выглядела бы как дыра в мире.
+        else if (transSelf && isTransparent(nb) && nb !== B.AIR && !isPlant(nb) && !isLiquid(nb)) continue;
       } else {
         // стекло/лёд: вторая пара стекло-стекло не рисует (иначе z-fight)
         if (isGls && isGlass(nb)) continue;
@@ -432,15 +437,15 @@ export function buildChunkGeometry(world, chunk, atlas, biomeTints) {
       for (let k = 0; k < 4; k++) {
         const c = f.corners[k];
         let vy = c[1];
-        if (isWater && c[1] === 1) vy = topH;
-        else if (isWater && c[1] === 0 && waterBase > 0) vy = waterBase;
+        if (isFluid && c[1] === 1) vy = topH;
+        else if (isFluid && c[1] === 0 && fluidBase > 0) vy = fluidBase;
         target.pos.push(x + c[0], y + vy, z + c[2]);
         target.uv.push(uvs[k][0], uvs[k][1]);
         const ao = aoArr ? aoArr[k] : 1;
         const sh = f.shade * (0.5 + 0.5 * ao);
         target.col.push(cr * sh, cg * sh, cb * sh);
         target.light.push(selfLit ? 1 : lightFactor(ls[k]));
-        if (isWater && c[1] === 1) {
+        if (isFluid && c[1] === 1) {
           const nl = Math.hypot(1 - topH, 1, 1 - topH) || 1;
           target.nrm.push((1 - topH) / nl, 1 / nl, (1 - topH) / nl);
         } else {
@@ -717,7 +722,8 @@ export function buildChunkGeometry(world, chunk, atlas, biomeTints) {
         if (id === B.LAMP) { emitLamp(opaque, x, y, z, id, tint, mv); continue; }
         if (FULL_CUBE[id]) { emitOpaqueCube(x, y, z, id, opaque, tint); continue; }
 
-        const target = isLiquid(id) ? water : (isGlass(id) ? glass : (isTransparent(id) ? trans : opaque));
+        const target = isLiquid(id) ? (id === B.LAVA ? lava : water)
+          : (isGlass(id) ? glass : (isTransparent(id) ? trans : opaque));
 
         if (shape === 'steps') { emitSteps(target, x, y, z, id, tint, mv); continue; }
         if (shape === 'slab') { emitSlab(target, x, y, z, id, tint, mv); continue; }
@@ -736,6 +742,7 @@ export function buildChunkGeometry(world, chunk, atlas, biomeTints) {
     plants: makeGeom(plants),
     glass: makeGeom(glass),
     water: makeGeom(water),
+    lava: makeGeom(lava),
     needsNeighbors,
   };
 }
@@ -755,8 +762,8 @@ function aoMatrix(get, x, y, z, n, signs, out = [1, 1, 1, 1]) {
   return out;
 }
 
-// ---------- Высота поверхности воды ----------
-export function buildWaterHeights(world, chunk) {
+// ---------- Высота поверхности жидкости ----------
+export function buildLiquidHeights(world, chunk, liquidId = B.WATER) {
   // Ключ клетки: x,z в [-2..17], y в [0..95] — влезает в 20 бит.
   const waterKey = (x, y, z) => ((x + 2) << 16) | (y << 8) | (z + 2);
   const levelOf = new Map();
@@ -764,7 +771,7 @@ export function buildWaterHeights(world, chunk) {
   for (let y = y0; y <= y1; y++) {
     for (let z = 0; z < CHUNK; z++) {
       for (let x = 0; x < CHUNK; x++) {
-        if (chunk.blocks[chunk.index(x, y, z)] !== B.WATER) continue;
+        if (chunk.blocks[chunk.index(x, y, z)] !== liquidId) continue;
         const lv = chunk.levels ? (chunk.levels[chunk.index(x, y, z)] || 8) : 8;
         levelOf.set(waterKey(x, y, z), Math.min(8, Math.max(1, lv)));
       }
@@ -818,6 +825,11 @@ export function buildWaterHeights(world, chunk) {
       return h;
     },
   };
+}
+
+// Совместимость для старых тестов и кода: высота поверхности воды.
+export function buildWaterHeights(world, chunk) {
+  return buildLiquidHeights(world, chunk, B.WATER);
 }
 
 function makeGeom(buf) {

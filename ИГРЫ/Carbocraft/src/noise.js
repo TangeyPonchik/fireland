@@ -74,6 +74,17 @@ export class Noise {
   volcanicMap(x, z) {
     return this.fbm2(x * 0.0026 + 811, z * 0.0026 + 259, 3, 2, 0.5);
   }
+
+  // Непрерывный шум для выбора наземного биома. Отдельный экземпляр не нужен:
+  // координаты сдвинуты далеко друг от друга, поэтому значения независимы от
+  // рельефа, а сид мира всё равно участвует в хеше.
+  landClimate(x, z) {
+    return this.fbm2(x * 0.0018 + 333, z * 0.0018 - 777, 3, 2, 0.5);
+  }
+
+  landGroupRoll(x, z) {
+    return this.fbm2(x * 0.0052 - 1409, z * 0.0052 + 2711, 3, 2, 0.5);
+  }
 }
 
 // Палитра биомов: цвет травы/листвы/неба для каждого
@@ -87,23 +98,62 @@ export const BIOMES = {
   ice_caves:{ grass: 0x9fc4b0, leaves: 0x6f9f9f, fog: 0xcfe9ff, sky: 0xbfe0ff },
   jungle:  { grass: 0x4c9a2e, leaves: 0x2e8b1e, fog: 0xa8d8c0, sky: 0x8fd0b8 },
   volcanic:{ grass: 0x8a7a5c, leaves: 0x6b5a45, fog: 0xd9a08a, sky: 0xc98f7f },
+  lava_sea:{ grass: 0x8f5f45, leaves: 0x75513e, fog: 0xd58a63, sky: 0xc77d5f },
 };
 
-export function biomeAt(x, z, noise, height, waterLevel) {
-  const temp = noise.biomeMap(x, z);
-  if (height <= waterLevel + 1) return 'beach';
-  if (temp < 0.33) return 'snow';
-  // В жарком поясе часть земель становится вулканическими равнинами.
-  // Высокие горы оставляем горами, а не плоской лавой на склоне.
-  if (temp > 0.66 && height <= 52 && noise.volcanicMap(x, z) > 0.56) return 'volcanic';
-  if (temp > 0.72) return 'desert';
-  if (height > 52) return 'mountains';
-  if (temp > 0.55) {
-    // Тёплый пояс: влажные участки — джунгли, остальные — лес.
-    if (noise.moistureMap(x, z) > 0.55) return 'jungle';
-    return 'forest';
+// ---------- v1.3.1: равновероятные наземные биомы ----------
+// Старая карта выдавала лес почти на всей тёплой суше: пороги температуры
+// были подобраны под «среднее» FBM, а не под реальные квантили. Теперь климат
+// переводится в равномерное [0..1) через общую CDF, а группы делятся ровно:
+// снег 1/8, умеренный пояс 3/8 (равнины/лес/джунгли), горы 1/8,
+// жаркий пояс 3/8 (пустыня/вулкан/лавовое море). Внутри тройки биомы делятся
+// ещё на три равные части. Итог: каждый из 8 наземных биомов получает ~12.5%
+// суши — лес больше не «съедает» остальных, а жаркие биомы соседствуют.
+export const LAND_BIOMES = [
+  'snow', 'plains', 'forest', 'jungle', 'mountains', 'desert', 'volcanic', 'lava_sea',
+];
+export const BIOME_GROUPS = {
+  mild: ['plains', 'forest', 'jungle'],
+  hot: ['desert', 'volcanic', 'lava_sea'],
+};
+
+// Квантильная таблица FBM (3 октавы, lac=2, gain=0.5). Распределение FBM не
+// зависит от сида и сдвига, поэтому таблица строится один раз на модуль.
+let FBM_CDF = null;
+function buildFbmCdf() {
+  const n = new Noise(0x51f15e);
+  const vals = [];
+  for (let j = 0; j < 96; j++) {
+    for (let i = 0; i < 96; i++) {
+      vals.push(n.fbm2(i * 0.713 + 1.31, j * 1.137 - 2.17, 3, 2, 0.5));
+    }
   }
-  // На границе тёплых равнин тоже возможны джунгли, но только во влажных зонах.
-  if (temp > 0.46 && noise.moistureMap(x, z) > 0.64) return 'jungle';
-  return 'plains';
+  vals.sort((a, b) => a - b);
+  return Float64Array.from(vals);
+}
+export function fbmCdf(v) {
+  if (!FBM_CDF) FBM_CDF = buildFbmCdf();
+  let lo = 0, hi = FBM_CDF.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (FBM_CDF[mid] <= v) lo = mid + 1; else hi = mid;
+  }
+  return lo / FBM_CDF.length;
+}
+
+export function landBiomeAt(x, z, noise) {
+  const climate = fbmCdf(noise.landClimate(x, z));
+  if (climate < 0.125) return 'snow';
+  if (climate < 0.5 || climate >= 0.625) {
+    const hot = climate >= 0.625;
+    const roll = fbmCdf(noise.landGroupRoll(x, z));
+    const group = hot ? BIOME_GROUPS.hot : BIOME_GROUPS.mild;
+    return group[roll < 1 / 3 ? 0 : (roll < 2 / 3 ? 1 : 2)];
+  }
+  return 'mountains';
+}
+
+export function biomeAt(x, z, noise, height, waterLevel) {
+  if (height <= waterLevel + 1) return 'beach';
+  return landBiomeAt(x, z, noise);
 }

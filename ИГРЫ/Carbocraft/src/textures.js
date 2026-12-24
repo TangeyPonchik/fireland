@@ -1156,6 +1156,68 @@ function tileCharredLog(seed) {
   return img;
 }
 
+// v1.3.1: лава — раскалённая оранжевая масса с тёмными корками и жёлтыми
+// прожилками. Альфа чуть ниже 255: жидкость должна просвечивать у берега.
+function tileLava(seed) {
+  const img = new ImageData(TILE, TILE);
+  const r = rng(seed);
+  for (let y = 0; y < TILE; y++) {
+    for (let x = 0; x < TILE; x++) {
+      const wave = Math.sin(x * 0.82 + y * 0.37) * 0.5
+        + Math.sin(x * 0.31 - y * 0.91 + 1.7) * 0.38
+        + Math.sin((x + y) * 0.63) * 0.2;
+      const v = wave + (r() - 0.5) * 0.3;
+      let hex = 0xd83a08;
+      if (v > 0.55) hex = 0xffd25a;
+      else if (v > 0.25) hex = 0xff8a1d;
+      else if (v > -0.15) hex = 0xf2560c;
+      else if (v < -0.55) hex = 0x6f1808;
+      put(img, x, y, shade(hex, 1 + (r() - 0.5) * 0.12), 238);
+    }
+  }
+  // Несколько ярких пузырей, чтобы поток читался даже при слабом освещении.
+  for (let k = 0; k < 9; k++) {
+    const x = 1 + Math.floor(r() * (TILE - 2)), y = 1 + Math.floor(r() * (TILE - 2));
+    put(img, x, y, 0xffef9a, 248);
+    if (x + 1 < TILE) put(img, x + 1, y, 0xffc23e, 242);
+  }
+  return img;
+}
+
+// v1.3.1: Компьютер — тёмный корпус, светящийся бирюзовый экран и ряд
+// маленьких кнопок внизу. Рисуется на всех гранях куба как панель.
+function tileComputer(seed) {
+  const img = new ImageData(TILE, TILE);
+  const r = rng(seed);
+  for (let y = 0; y < TILE; y++) {
+    for (let x = 0; x < TILE; x++) {
+      const frame = x === 0 || y === 0 || x === TILE - 1 || y === TILE - 1;
+      let hex = 0x2c343d;
+      let alpha = 255;
+      if (frame) {
+        hex = (x === 0 || y === 0) ? 0x65717b : 0x1c2228;
+      } else if (x >= 2 && x <= 13 && y >= 2 && y <= 10) {
+        // Экран: тёмно-бирюзовый фон, строки «кода» и блик.
+        hex = 0x0a3a3d;
+        const row = y - 2;
+        if (y === 2 || y === 10 || x === 2 || x === 13) hex = 0x39c7b0;
+        else if ((row === 1 || row === 4) && x >= 4 && x <= 9) hex = 0x89ffe4;
+        else if (row === 2 && x >= 4 && x <= 11) hex = 0x2ba99b;
+        else if (row === 5 && x >= 5 && x <= 10) hex = 0x4de0c8;
+        else if (row === 6 && x >= 4 && x <= 7) hex = 0x1f7b76;
+        else hex = shade(0x0a3a3d, 0.9 + r() * 0.14 + (y - 2) * 0.012);
+      } else if (y >= 12 && y <= 13) {
+        hex = x === 3 ? 0x63e6c8 : (x === 5 ? 0xf3b44a : (x === 7 ? 0xdc5d5d : 0x3c4752));
+        if (x < 3 || x > 8) hex = 0x263039;
+      } else if (y >= 14) {
+        hex = 0x20272e;
+      }
+      put(img, x, y, hex, alpha);
+    }
+  }
+  return img;
+}
+
 export const TILE_DEFS = [
   ['stone', () => tileStone(11)],
   ['dirt', () => tileDirt(22)],
@@ -1233,6 +1295,9 @@ export const TILE_DEFS = [
   ['magma', () => tileMagma(769)],
   ['volcanic_bricks', () => tileVolcanicBricks(781)],
   ['charred_log', () => tileCharredLog(793)],
+  // --- v1.3.1: Hot World ---
+  ['lava', () => tileLava(805)],
+  ['computer', () => tileComputer(817)],
 ];
 
 // Реестр тайлов: имя -> номер в атласе. Номер — позиция в TILE_DEFS, поэтому

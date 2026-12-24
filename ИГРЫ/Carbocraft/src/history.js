@@ -38,6 +38,9 @@ export class EditHistory {
         x: change.x, y: change.y, z: change.z,
         oldId: change.oldId, oldMeta: change.oldMeta & 7,
         newId: change.newId, newMeta: change.newMeta & 7,
+        // Программа снесённого Компьютера: Undo должен вернуть её вместе с
+        // блоком, иначе отмена операции строителя теряла бы код.
+        oldProgram: Array.isArray(change.oldProgram) ? change.oldProgram.slice() : null,
       };
       this.active.cells.set(key, cell);
     } else {
@@ -69,7 +72,7 @@ export class EditHistory {
     this.applying = true;
     try {
       const cells = [...tx.cells.values()].reverse();
-      for (const c of cells) apply(c, { id: c.oldId, meta: c.oldMeta });
+      for (const c of cells) apply(c, { id: c.oldId, meta: c.oldMeta, program: c.oldProgram || null });
     } finally {
       this.applying = false;
     }
@@ -95,7 +98,7 @@ export class EditHistory {
     try {
       for (let i = entry.cells.length - 1; i >= 0; i--) {
         const c = entry.cells[i];
-        apply(c, { id: c.oldId, meta: c.oldMeta });
+        apply(c, { id: c.oldId, meta: c.oldMeta, program: c.oldProgram || null });
       }
     } finally {
       this.applying = false;

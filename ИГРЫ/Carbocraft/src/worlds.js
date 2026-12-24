@@ -5,7 +5,8 @@
 
 // Хранилище (IndexedDB с синхронным кэшем, см. storage.js). Функции реестра
 // принимают его параметром, чтобы в тестах можно было подставить заглушку.
-import { storage as defaultStorage } from './storage.js?v=1300e';
+import { storage as defaultStorage } from './storage.js?v=1310';
+import { PROGRAMS_PREFIX } from './versions.js?v=1310';
 
 export const WORLDS_KEY = 'carbocraft3:worlds:v1';
 export const TRASH_KEY = 'carbocraft3:trash:v1';
@@ -42,6 +43,8 @@ function normalizeWorld(raw) {
     // Состояние игрока (позиция, камера, слот, время, полёт). Старые записи
     // без него открываются как раньше — со спавном по умолчанию.
     player: raw.player && typeof raw.player === 'object' ? raw.player : null,
+    // Режим жизни мира v1.3.1. Старые записи без поля ведут себя как play.
+    life: raw.life === 'stop' || raw.life === 'stop_all' ? raw.life : 'play',
   };
 }
 
@@ -188,6 +191,8 @@ export function touchWorldRecord(id, {
   now = Date.now(),
   played = true,
   player = undefined,
+  seed = undefined,
+  life = undefined,
 } = {}) {
   const worlds = loadWorlds(storage);
   const w = worlds.find((x) => x.id === id);
@@ -195,6 +200,8 @@ export function touchWorldRecord(id, {
   w.updatedAt = now;
   if (played) w.lastPlayedAt = now;
   if (player !== undefined) w.player = player;
+  if (seed !== undefined && Number.isFinite(Number(seed))) w.seed = Number(seed) | 0;
+  if (life !== undefined) w.life = life === 'stop' || life === 'stop_all' ? life : 'play';
   saveWorlds(worlds, storage);
   return w;
 }
@@ -210,7 +217,7 @@ export function deleteWorldRecord(id, storage = defaultStorage) {
 }
 
 function purgeWorldData(storageId, storage) {
-  for (const prefix of [EDITS_PREFIX, META_PREFIX, VERSIONS_PREFIX]) {
+  for (const prefix of [EDITS_PREFIX, META_PREFIX, VERSIONS_PREFIX, PROGRAMS_PREFIX]) {
     try { storage.removeItem(prefix + storageId); } catch { /* ignore */ }
   }
 }
@@ -296,7 +303,7 @@ export function clearTrash(storage = defaultStorage) {
 // и галерея фото. Настройки (язык, графика, доступность) не затрагиваются.
 export function resetAllProgressData(storage = defaultStorage) {
   const exact = new Set([WORLDS_KEY, TRASH_KEY, 'carbocraft3:gallery:v1']);
-  const prefixes = [EDITS_PREFIX, META_PREFIX, VERSIONS_PREFIX];
+  const prefixes = [EDITS_PREFIX, META_PREFIX, VERSIONS_PREFIX, PROGRAMS_PREFIX];
   const remove = [];
   try {
     for (let i = 0; i < storage.length; i++) {

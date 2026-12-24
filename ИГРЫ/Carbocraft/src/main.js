@@ -1,46 +1,54 @@
 import * as THREE from 'three';
-import { World, CHUNK, HEIGHT, WATER_LEVEL } from './world.js?v=1300e';
+import { World, CHUNK, HEIGHT, WATER_LEVEL, LAVA_LEVEL } from './world.js?v=1310';
 import {
   B, BLOCKS, PLACEABLE, HOTBAR_ITEMS, HOTBAR_SIZE, GROUPS, isSolid, isPlant, isLiquid,
   iconTile, shapeOf, hardnessOf, groupOf, isDoor, isDoorTop, isBed, selectionBox, occludes, shapeBoxes,
-} from './blocks.js?v=1300e';
-import { buildAtlas, TILES } from './textures.js?v=1300e';
-import { WaterSim } from './water.js?v=1300e';
-import { createAtlasTexture, createMaterials, createSky, PostFX, setAnisotropy } from './materials.js?v=1300e';
-import { chunkMeshesFor, disposeChunkMeshes } from './chunkmeshes.js?v=1300e';
-import { Player } from './player.js?v=1300e';
-import { createMenuUI } from './menu.js?v=1300e';
+} from './blocks.js?v=1310';
+import { buildAtlas, TILES } from './textures.js?v=1310';
+import { WaterSim } from './water.js?v=1310';
+import { LavaSim, LAVA_TICK_SECONDS } from './lava.js?v=1310';
+import {
+  ProgramRunner, normalizeProgram, cleanProgramLine, parseSetBlock, parseFill,
+  parseCoordinate, normalizeLifeArg, parseResetArgs, MAX_PROGRAM_LINES,
+} from './computer.js?v=1310';
+import { createAtlasTexture, createMaterials, createSky, PostFX, setAnisotropy } from './materials.js?v=1310';
+import { chunkMeshesFor, disposeChunkMeshes } from './chunkmeshes.js?v=1310';
+import { Player } from './player.js?v=1310';
+import { createMenuUI } from './menu.js?v=1310';
 import {
   effectsForQuality, qualityPreset,
-} from './settings.js?v=1300e';
-import { storage } from './storage.js?v=1300e';
+} from './settings.js?v=1310';
+import { storage } from './storage.js?v=1310';
 import {
   loadWorlds, migrateLegacyWorlds, getWorldRecord, createWorldRecord,
   touchWorldRecord, pickWorldSeed, trashWorldRecord, restoreWorldRecord, purgeWorldRecord, loadTrash, clearTrash,
   resetAllProgressData,
-} from './worlds.js?v=1300e';
+} from './worlds.js?v=1310';
 import {
   tr, tf, setLanguage, translateDom, getLanguage,
-} from './i18n.js?v=1300e';
+} from './i18n.js?v=1310';
 import {
   capturePlayerState, normalizePlayerState, applyPlayerState, isSafePlayerPosition,
-} from './playerstate.js?v=1300e';
-import { WeatherSystem, morningFogAt } from './weather.js?v=1300e';
-import { biomeAt } from './noise.js?v=1300e';
-import { EditHistory } from './history.js?v=1300e';
+} from './playerstate.js?v=1310';
+import { WeatherSystem, morningFogAt } from './weather.js?v=1310';
+import { biomeAt } from './noise.js?v=1310';
+import { EditHistory } from './history.js?v=1310';
 import {
   brushPlan, floodFillPlan, copyRegion, pastePlan, applyPlan, expandSymmetry,
   NEXT_SYMMETRY, normalizeSymmetry, MAX_FILL_CELLS, MAX_REGION_CELLS,
-} from './buildtools.js?v=1300e';
-import { restoreVersion, deleteVersion, createManualVersion } from './versions.js?v=1300e';
+} from './buildtools.js?v=1310';
+import {
+  restoreVersion, deleteVersion, createManualVersion, captureVersionBeforeSave,
+  EDITS_PREFIX, META_PREFIX,
+} from './versions.js?v=1310';
 import {
   addGalleryPhoto, loadGallery, deleteGalleryPhoto, clearGallery,
-} from './gallery.js?v=1300e';
-import { BreakProgress, BreakParticles } from './breaking.js?v=1300e';
+} from './gallery.js?v=1310';
+import { BreakProgress, BreakParticles } from './breaking.js?v=1310';
 import {
   createSharedUniforms, createWaterUniforms,
   applyBlockShaders, applyWaterShaders, updateShaders,
-} from './shaders.js?v=1300e';
+} from './shaders.js?v=1310';
 
 // ---------- Конфиг ----------
 const params = new URLSearchParams(location.search);
@@ -88,6 +96,7 @@ const biomeTints = {
   ice_caves: { grass: 0x9fc4b0, leaves: 0x6f9f9f },
   jungle:    { grass: 0x4c9a2e, leaves: 0x2e8b1e },
   volcanic:  { grass: 0x8a7a5c, leaves: 0x6b5a45 },
+  lava_sea:  { grass: 0x8f5f45, leaves: 0x75513e },
 };
 
 // ---------- Рендерер ----------
@@ -167,11 +176,17 @@ const materials = createMaterials(atlasTexture);
 const shaderUniforms = createSharedUniforms(THREE);
 shaderUniforms.uAerialFar.value = viewRadius * 16 * 1.6;
 const waterUniforms = createWaterUniforms(THREE);
+const lavaUniforms = createWaterUniforms(THREE);
+lavaUniforms.uWaveAmp.value = 0.022;
+lavaUniforms.uWaveSpeed.value = 0.34;
+lavaUniforms.uWaterTint = { value: new THREE.Color(0xff7a1a).convertSRGBToLinear() };
+lavaUniforms.uWaterHighlight = { value: new THREE.Color(0xffe2a0).convertSRGBToLinear() };
 applyBlockShaders(materials.opaque, shaderUniforms);
 applyBlockShaders(materials.plants, shaderUniforms);
 applyBlockShaders(materials.glass, shaderUniforms);
 applyBlockShaders(materials.transparent, shaderUniforms);
 applyWaterShaders(materials.water, shaderUniforms, waterUniforms);
+applyWaterShaders(materials.lava, shaderUniforms, lavaUniforms);
 
 // ---------- Мир и игрок ----------
 const world = new World(SEED, activeWorld ? activeWorld.storageId : `preview-${SEED}`);
@@ -179,9 +194,14 @@ const loadedEdits = activeWorld ? world.loadEdits() : 0;
 if (world.droppedEdits) console.warn(`Carbocraft: отброшено ${world.droppedEdits} битых правок мира`);
 const player = new Player(world, camera);
 const waterSim = new WaterSim(world);
+const lavaSim = new LavaSim(world);
 const history = new EditHistory({ limit: 100 });
 world.onEdit = (change) => history.record(change);
 const weather = new WeatherSystem((SEED ^ 0x9e3779b9) >>> 0);
+// Режим жизни мира v1.3.1: play — всё идёт, stop — стоят время/погода/жидкости,
+// stop_all — дополнительно заморожен игрок (см. /life).
+let lifeMode = activeWorld && (activeWorld.life === 'stop' || activeWorld.life === 'stop_all')
+  ? activeWorld.life : 'play';
 
 const post = new PostFX(renderer);
 
@@ -426,8 +446,7 @@ function buildInventory() {
   if (!items.length) {
     const empty = document.createElement('div');
     empty.className = 'inv-empty';
-    empty.textContent = query ? tr('Ничего не найдено') : (getLanguage() === 'en' ? 'this tab is empty'
-      : getLanguage() === 'zh' ? '此分类为空' : 'в этой вкладке пока пусто');
+    empty.textContent = query ? tr('Ничего не найдено') : tr('в этой вкладке пока пусто');
     invGrid.appendChild(empty);
   }
 }
@@ -705,6 +724,7 @@ function cycleSymmetry() {
 const toolSounds = { last: 0 };
 function afterToolCells(x, y, z, oldId, newId) {
   waterSim.wake(x, y, z);
+  lavaSim.wake(x, y, z);
   world.markDirtyAround(x, y, z);
   renderer.shadowMap.needsUpdate = true;
 }
@@ -723,6 +743,10 @@ function applyHistoryCell(cell, state) {
   world.setBlock(cell.x, cell.y, cell.z, state.id);
   // setMeta всегда вызываем явно: setBlock сбрасывает поворот в 0.
   world.setMeta(cell.x, cell.y, cell.z, state.meta & 7);
+  // Если отменяется операция, снёсшая Компьютер, возвращаем и его программу.
+  if (state.id === B.COMPUTER && Array.isArray(state.program)) {
+    world.setProgram(cell.x, cell.y, cell.z, state.program);
+  }
   afterToolCells(cell.x, cell.y, cell.z);
 }
 
@@ -1154,6 +1178,7 @@ function breakBlockAt(x, y, z) {
       }
     }
     waterSim.wake(x, baseY, z);
+    lavaSim.wake(x, baseY, z);
     world.markDirtyAround(x, baseY, z);
     renderer.shadowMap.needsUpdate = true;
     playBreakSound(col ? B.PLANKS : id);
@@ -1173,6 +1198,7 @@ function breakBlockAt(x, y, z) {
       if (!isBed(world.blockAt(cx, y, cz))) continue;
       world.setBlock(cx, y, cz, B.AIR);
       waterSim.wake(cx, y, cz);
+      lavaSim.wake(cx, y, cz);
       particles.emit(cx, y, cz, col, 8);
     }
     world.markDirtyAround(x, y, z);
@@ -1182,6 +1208,7 @@ function breakBlockAt(x, y, z) {
   }
   world.setBlock(x, y, z, B.AIR);
   waterSim.wake(x, y, z);
+  lavaSim.wake(x, y, z);
   // Свет мог измениться (убрали или закрыли источник) — соседние чанки
   // должны пересветиться, иначе факел «светит» из старого места.
   world.markDirtyAround(x, y, z);
@@ -1198,10 +1225,15 @@ function setBlockAndWake(x, y, z, id, mv = 0) {
   if (y < 0 || y >= HEIGHT) return false;
   if (id === B.WATER) {
     waterSim.placeSource(x, y, z);
+    lavaSim.wake(x, y, z);
+  } else if (id === B.LAVA) {
+    lavaSim.placeSource(x, y, z);
+    waterSim.wake(x, y, z);
   } else {
     if (!world.setBlock(x, y, z, id)) return false;
     if (mv) world.setMeta(x, y, z, mv);
     waterSim.wake(x, y, z);
+    lavaSim.wake(x, y, z);
   }
   renderer.shadowMap.needsUpdate = true;
   return true;
@@ -1457,6 +1489,9 @@ let mouseLeftDown = false;
 let mouseRightHold = 0;
 renderer.domElement.addEventListener('mousedown', (e) => {
   if (!player.enabled || inventoryOpen || player.paused) return;
+  // stop_all — «полная заморозка»: мышь управляет только обзором, а не
+  // ломанием/установкой. T, E и Esc обрабатываются отдельными слушателями.
+  if (lifeMode === 'stop_all') return;
   ensureAudio();
   if (e.button === 1) {
     // Пипетка: средняя кнопка мыши берёт блок под прицелом в активный слот.
@@ -1486,6 +1521,12 @@ renderer.domElement.addEventListener('mousedown', (e) => {
       return;
     }
     const hit = raycast();
+    // Компьютер — интерактивный блок: ПКМ открывает редактор, а не ставит
+    // выбранный блок на его место.
+    if (hit && hit.id === B.COMPUTER) {
+      openComputer(hit);
+      return;
+    }
     // Кровать: ПКМ по ней (в темноте) — лечь спать до утра. Кнопка на паузе
     // для этого не нужна и путала: сон должен быть действием в мире.
     if (hit && isBed(hit.id) && trySleep()) return;
@@ -1613,7 +1654,9 @@ function persistCurrentWorld(played = true) {
   // Состояние игрока пишем в той же записи реестра, что и правки: при
   // следующем открытии мира позиция, камера, слот, время и полёт вернутся.
   if (ok) {
-    const updated = touchWorldRecord(activeWorld.id, { now: Date.now(), played, player: currentPlayerSnapshot() });
+    const updated = touchWorldRecord(activeWorld.id, {
+      now: Date.now(), played, player: currentPlayerSnapshot(), life: lifeMode,
+    });
     if (updated) activeWorld = updated;
   }
   return ok;
@@ -1736,7 +1779,8 @@ document.addEventListener('keydown', (e) => {
 });
 
 function debugOverlayOpen() {
-  for (const id of ['settings', 'about', 'worlds', 'versions', 'gallery', 'onboarding', 'dev-console']) {
+  for (const id of ['settings', 'about', 'worlds', 'versions', 'gallery', 'onboarding', 'dev-console',
+    'computer-ui', 'reset-confirm-1', 'reset-confirm-2']) {
     const el = document.getElementById(id);
     if (!el || el.classList.contains('hidden')) continue;
     return true;
@@ -1769,8 +1813,10 @@ const CONSOLE_BIOME_ALIASES = {
   'вулканические равнины': 'volcanic', 'вулканические_равнины': 'volcanic',
   ice_caves: 'ice_caves', ice: 'ice_caves', 'лёд': 'ice_caves', 'лед': 'ice_caves',
   'ледяные пещеры': 'ice_caves', 'ледяные_пещеры': 'ice_caves',
+  lava_sea: 'lava_sea', 'lava sea': 'lava_sea', 'лавовое море': 'lava_sea',
+  'лавовое_море': 'lava_sea', 'море лавы': 'lava_sea', 'море_лавы': 'lava_sea',
 };
-const CONSOLE_BIOME_LIST = 'beach, plains, forest, desert, snow, mountains, jungle, volcanic, ice_caves';
+const CONSOLE_BIOME_LIST = 'beach, plains, forest, desert, snow, mountains, jungle, volcanic, ice_caves, lava_sea';
 const CONSOLE_ICE_BLOCKS = new Set([B.ICE, B.PACKED_ICE, B.BLUE_ICE]);
 const CONSOLE_TIME_ALIASES = {
   day: 0.25, noon: 0.25, morning: 0.15, evening: 0.52, sunset: 0.52, night: 0.82, midnight: 0.75,
@@ -1796,6 +1842,7 @@ function consoleBiomeSpot(biome) {
   // ледяном поясе с ледяным полом.
   const maxRing = 160; // чанков ≈ 2560 блоков
   const wantIce = biome === 'ice_caves';
+  const wantLava = biome === 'lava_sea';
   const targetBiome = wantIce ? 'snow' : biome;
   const pcx = Math.floor(player.pos.x / CHUNK), pcz = Math.floor(player.pos.z / CHUNK);
   const samples = [[8, 8], [4, 4], [12, 4], [4, 12], [12, 12], [8, 2], [2, 8], [14, 8], [8, 14]];
@@ -1816,6 +1863,29 @@ function consoleBiomeSpot(biome) {
         if (!matched) continue;
         const c = world.getChunk(cx, cz) || world.ensureChunk(cx, cz);
         if (!c) continue;
+        if (wantLava) {
+          // На остров/берег Лавового моря: поверхность должна быть твёрдой
+          // и находиться выше уровня лавы, иначе игрок окажется в потоке.
+          for (let lz = 0; lz < CHUNK; lz++) {
+            for (let lx = 0; lx < CHUNK; lx++) {
+              const bi = lz * CHUNK + lx;
+              if (c.biome && c.biome[bi] !== 9) continue; // lava_sea
+              const h = c.heights ? c.heights[bi] : 0;
+              if (h <= LAVA_LEVEL) continue;
+              const top = Math.max(1, Math.min(HEIGHT - 3, h + 24));
+              for (let y = top; y >= Math.max(1, h - 2); y--) {
+                const i = (y << 8) | (lz << 4) | lx;
+                if (isSolid(c.blocks[i]) && !isSolid(c.blocks[i + 256]) && !isSolid(c.blocks[i + 512])) {
+                  return {
+                    x: cx * CHUNK + lx + 0.5, y: y + 1.05, z: cz * CHUNK + lz + 0.5,
+                    biome: 'lava_sea',
+                  };
+                }
+              }
+            }
+          }
+          continue;
+        }
         if (wantIce) {
           snowTries++;
           const lx0 = hitX - cx * CHUNK, lz0 = hitZ - cz * CHUNK;
@@ -1847,10 +1917,16 @@ function consoleBiomeSpot(biome) {
         const top = Math.max(1, Math.min(HEIGHT - 3, h + 24));
         for (let y = top; y >= Math.max(1, h - 2); y--) {
           const i = (y << 8) | (lz << 4) | lx;
-          if (isSolid(c.blocks[i]) && !isSolid(c.blocks[i + 256]) && !isSolid(c.blocks[i + 512])) {
+          const n1 = c.blocks[i + 256], n2 = c.blocks[i + 512];
+          // Над твёрдой опорой не должно быть воды/лавы: иначе /teleport
+          // volcanic мог поставить игрока в русло лавовой реки.
+          if (isSolid(c.blocks[i]) && !isSolid(n1) && !isSolid(n2)
+              && n1 !== B.LAVA && n2 !== B.LAVA && n1 !== B.WATER && n2 !== B.WATER) {
             return { x: hitX + 0.5, y: y + 1.05, z: hitZ + 0.5, biome: targetBiome };
           }
         }
+        const topBlock = c.getLocal(lx, h, lz);
+        if (topBlock === B.AIR || topBlock === B.LAVA) continue;
         return { x: hitX + 0.5, y: h + 2.2, z: hitZ + 0.5, biome: targetBiome };
       }
     }
@@ -1865,80 +1941,138 @@ function consoleTeleport(x, y, z) {
   renderer.shadowMap.needsUpdate = true;
 }
 
-function consoleRunCommand(rawLine) {
+// ---------- Общий исполнитель команд (консоль и Компьютер) ----------
+function cmdInfo(text, type = 'ok') { return { text, type }; }
+function cmdResult(ok, ...entries) {
+  const lines = [];
+  for (const e of entries) {
+    if (typeof e === 'string') lines.push(cmdInfo(e, ok ? 'ok' : 'err'));
+    else if (e) lines.push(e);
+  }
+  return { ok, lines };
+}
+function cmdErr(...entries) { return cmdResult(false, ...entries); }
+function cmdUsage(usage) { return cmdErr(tf('Использование: {usage}', { usage })); }
+
+function lifeStatusLines(mode = lifeMode) {
+  if (mode === 'stop_all') {
+    return [cmdInfo(tr('Жизнь мира: stop_all — время, погода, жидкости и игрок заморожены. /life play — продолжить'), 'ok')];
+  }
+  if (mode === 'stop') {
+    return [cmdInfo(tr('Жизнь мира: stop — время, погода и жидкости остановлены; игрок может двигаться'), 'ok')];
+  }
+  return [cmdInfo(tr('Жизнь мира: play — время, погода и жидкости идут'), 'ok')];
+}
+
+function applyLifeMode(mode) {
+  lifeMode = mode === 'stop' || mode === 'stop_all' ? mode : 'play';
+  // После stop_all нельзя «доехать» зажатой клавишей: сбрасываем ввод.
+  player.keys.clear();
+  player.sprinting = false;
+  player.crouching = false;
+  mouseLeftDown = false;
+  mouseRightHold = 0;
+  breakProg.reset();
+}
+
+function ensureCommandChunk(x, z) {
+  const cx = x >> 4, cz = z >> 4;
+  if (!world.getChunk(cx, cz)) world.ensureChunk(cx, cz);
+}
+
+// Установка блока командой (не инструментом). Вода/лава ставятся источником
+// уровня 8; пробуждаем обе симуляции, чтобы соседние потоки отреагировали.
+function commandPlaceBlock(x, y, z, id) {
+  if (y < 0 || y >= HEIGHT) return false;
+  ensureCommandChunk(x, z);
+  if (!world.setBlock(x, y, z, id)) return false;
+  if (id === B.WATER || id === B.LAVA) world.setWater(x, y, z, 8, true);
+  waterSim.wake(x, y, z);
+  lavaSim.wake(x, y, z);
+  world.markDirtyAround(x, y, z);
+  return true;
+}
+
+// Единый исполнитель: текст результата и структура не зависят от того, кто
+// ввёл команду. Консоль печатает lines, Компьютер — журнал и последовательный
+// запуск. origin нужен для ~ и {x}/{y}/{z}; у консоли это позиция игрока.
+function executeCommand(rawLine, { source = 'console', origin = null } = {}) {
   const raw = String(rawLine || '').trim();
-  if (!raw) return;
-  consolePrint('> ' + raw, 'console-echo');
+  if (!raw) return { ok: true, lines: [] };
   const body = raw.startsWith('/') ? raw.slice(1) : raw;
   const parts = body.split(/\s+/);
   const cmd = (parts.shift() || '').toLowerCase();
   const args = parts;
   const rest = args.join(' ');
-  const usage = (s) => consolePrint(tf('Использование: {usage}', { usage: s }), 'console-err');
+  const org = origin || { x: player.pos.x, y: player.pos.y, z: player.pos.z };
+  const usage = (s) => cmdUsage(s);
 
   if (cmd === 'help' || cmd === '?') {
-    consolePrint(tr('/teleport <биом> — к ближайшему биому'));
-    consolePrint(tr('/tp <x> <y> <z> — телепорт по координатам'));
-    consolePrint(tr('/collision <on|off> — столкновения блоков'));
-    consolePrint(tr('/time <day|noon|evening|midnight|0..1> — время суток'));
-    consolePrint(tr('/weather <clear|rain|snow|thunder|auto> — погода'));
-    consolePrint(tr('/fly <on|off> — полёт'));
-    consolePrint(tr('/pos, /seed — позиция и сид; /clear — очистить консоль'));
-    consolePrint(tf('Доступные биомы: {list}', { list: CONSOLE_BIOME_LIST }));
-    return;
+    return {
+      ok: true,
+      lines: [
+        '/teleport <биом> — к ближайшему биому',
+        '/tp <x> <y> <z> — телепорт по координатам (можно ~)',
+        '/collision <on|off> — столкновения блоков',
+        '/time <day|noon|evening|midnight|0..1> — время суток',
+        '/weather <clear|rain|snow|thunder|auto> — погода',
+        '/fly <on|off> — полёт',
+        '/life [stop|stop_all|play] — управление временем мира',
+        '/setblock <x> <y> <z> <блок> — поставить блок (можно ~ и {x}/{y}/{z})',
+        '/fill <x1> <y1> <z1> <x2> <y2> <z2> <блок> — заполнить область (до 4096 блоков)',
+        '/reset, /reset new, /reset new <сид> — перегенерация с двойным подтверждением',
+        '/pos, /seed — позиция и сид; /clear — очистить журнал',
+      ].map((text) => cmdInfo(tr(text), 'info')).concat([
+        cmdInfo(tf('Доступные биомы: {list}', { list: CONSOLE_BIOME_LIST }), 'info'),
+      ]),
+    };
   }
   if (cmd === 'clear' || cmd === 'cls') {
-    if (consoleLogEl) consoleLogEl.innerHTML = '';
-    consolePrint(tr('Консоль очищена'), 'console-ok');
-    return;
+    return { ok: true, clearLog: true, lines: [cmdInfo(tr('Консоль очищена'), 'ok')] };
   }
-  if (cmd === 'exit' || cmd === 'close' || cmd === 'q') { closeConsole(); return; }
-  if (cmd === 'seed') { consolePrint(tf('Сид: {seed}', { seed: SEED }), 'console-ok'); return; }
+  if (cmd === 'exit' || cmd === 'close' || cmd === 'q') return { ok: true, lines: [], close: true };
+  if (cmd === 'seed') {
+    return cmdResult(true, tf('Сид: {seed}', { seed: activeWorld ? activeWorld.seed : SEED }));
+  }
   if (cmd === 'pos') {
-    consolePrint(tf('Позиция: X {x}, Y {y}, Z {z}', {
-      x: Math.round(player.pos.x * 10) / 10, y: Math.round(player.pos.y * 10) / 10, z: Math.round(player.pos.z * 10) / 10,
-    }), 'console-ok');
-    consolePrint(tf('Биом: {biome}', { biome: currentBiome(player.pos.x, player.pos.z) }), 'console-ok');
-    return;
+    return cmdResult(true,
+      tf('Позиция: X {x}, Y {y}, Z {z}', {
+        x: Math.round(player.pos.x * 10) / 10,
+        y: Math.round(player.pos.y * 10) / 10,
+        z: Math.round(player.pos.z * 10) / 10,
+      }),
+      tf('Биом: {biome}', { biome: currentBiome(player.pos.x, player.pos.z) }));
   }
   if (cmd === 'teleport' || cmd === 'biome') {
-    if (!rest) { usage('/teleport <биом>'); consolePrint(tf('Доступные биомы: {list}', { list: CONSOLE_BIOME_LIST })); return; }
+    if (!rest) return cmdUsage('/teleport <биом>');
     const key = rest.toLowerCase();
     const biome = CONSOLE_BIOME_ALIASES[key];
     if (!biome) {
-      consolePrint(tf('Неизвестный биом: {name}. Доступные биомы: {list}', { name: rest, list: CONSOLE_BIOME_LIST }), 'console-err');
-      return;
+      return cmdErr(tf('Неизвестный биом: {name}. Доступные биомы: {list}', { name: rest, list: CONSOLE_BIOME_LIST }));
     }
     const spot = consoleBiomeSpot(biome);
-    if (!spot) {
-      consolePrint(tf('Биом «{biome}» не найден в радиусе {n} блоков', { biome, n: 2560 }), 'console-err');
-      return;
-    }
+    if (!spot) return cmdErr(tf('Биом «{biome}» не найден в радиусе {n} блоков', { biome, n: 2560 }));
     consoleTeleport(spot.x, spot.y, spot.z);
-    consolePrint(tf('Телепорт: {biome} → X {x}, Y {y}, Z {z}', {
+    return cmdResult(true, tf('Телепорт: {biome} → X {x}, Y {y}, Z {z}', {
       biome: spot.biome, x: Math.round(spot.x), y: Math.round(spot.y), z: Math.round(spot.z),
-    }), 'console-ok');
-    return;
+    }));
   }
   if (cmd === 'tp') {
-    if (args.length < 3 || !args.slice(0, 3).every((v) => Number.isFinite(Number(v)))) {
-      consolePrint(tr('Нужны числовые координаты: /tp <x> <y> <z>'), 'console-err');
-      return;
-    }
-    const x = Number(args[0]), z = Number(args[2]);
-    const y = Math.max(-20, Math.min(HEIGHT + 40, Number(args[1])));
-    consoleTeleport(x, y, z);
-    consolePrint(tf('Телепорт: X {x}, Y {y}, Z {z}', {
-      x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10, z: Math.round(z * 10) / 10,
-    }), 'console-ok');
-    return;
+    const px = parseCoordinate(args[0], org, 'x');
+    const py = parseCoordinate(args[1], org, 'y');
+    const pz = parseCoordinate(args[2], org, 'z');
+    if (px === null || py === null || pz === null) return cmdErr(tr('Нужны числовые координаты: /tp <x> <y> <z>'));
+    const y = Math.max(-20, Math.min(HEIGHT + 40, py));
+    consoleTeleport(px, y, pz);
+    return cmdResult(true, tf('Телепорт: X {x}, Y {y}, Z {z}', {
+      x: Math.round(px * 10) / 10, y: Math.round(y * 10) / 10, z: Math.round(pz * 10) / 10,
+    }));
   }
   if (cmd === 'collision' || cmd === 'noclip') {
     const a = (args[0] || '').toLowerCase();
     if (a === 'off' || a === '0' || a === 'false' || a === 'выкл') {
       player.noclip = true;
-      consolePrint(tr('Столкновения выключены — можно проходить сквозь блоки'), 'console-ok');
-      return;
+      return cmdResult(true, tr('Столкновения выключены — можно проходить сквозь блоки'));
     }
     if (a === 'on' || a === '1' || a === 'true' || a === 'вкл') {
       if (player.collides(player.pos.x, player.pos.y, player.pos.z)) {
@@ -1950,45 +2084,38 @@ function consoleRunCommand(rawLine) {
             break;
           }
         }
-        if (!lifted) {
-          consolePrint(tr('Не удалось включить столкновения: нет свободного места рядом'), 'console-err');
-          return;
-        }
+        if (!lifted) return cmdErr(tr('Не удалось включить столкновения: нет свободного места рядом'));
       }
       player.noclip = false;
-      consolePrint(tr('Столкновения включены'), 'console-ok');
-      return;
+      return cmdResult(true, tr('Столкновения включены'));
     }
-    usage('/collision <on|off>');
-    consolePrint(tf('Столкновения: {state}', { state: tr(player.noclip ? 'выкл' : 'вкл') }), 'console-ok');
-    return;
+    return { ok: true, lines: [usage('/collision <on|off>').lines[0],
+      cmdInfo(tf('Столкновения: {state}', { state: tr(player.noclip ? 'выкл' : 'вкл') }), 'ok')] };
   }
   if (cmd === 'time') {
     let v = args[0];
     if (v === 'set' || v === 'установить') v = args[1];
-    if (v === undefined) { usage('/time <day|noon|evening|midnight|0..1>'); return; }
+    if (v === undefined) return usage('/time <day|noon|evening|midnight|0..1>');
     let t = CONSOLE_TIME_ALIASES[String(v).toLowerCase()];
     if (t === undefined) {
       t = Number(v);
-      if (!Number.isFinite(t)) {
-        consolePrint(tr('Неизвестное время. Пример: /time day или /time 0.25'), 'console-err');
-        return;
-      }
+      if (!Number.isFinite(t)) return cmdErr(tr('Неизвестное время. Пример: /time day или /time 0.25'));
     }
     timeOfDay = ((t % 1) + 1) % 1;
     updateDayNight(true);
     pausedNeedsRender = true;
-    consolePrint(tf('Время суток: {value}', { value: timeOfDay.toFixed(2) }), 'console-ok');
-    return;
+    return cmdResult(true, tf('Время суток: {value}', { value: timeOfDay.toFixed(2) }));
   }
   if (cmd === 'weather') {
     const a = (args[0] || '').toLowerCase();
     const kind = CONSOLE_WEATHER_ALIASES[a];
-    if (!kind) { usage('/weather <clear|rain|snow|thunder|auto>'); return; }
+    if (!kind) return usage('/weather <clear|rain|snow|thunder|auto>');
     weather.setOverride(kind);
-    if (!weather.enabled) consolePrint(tr('Погода отключена в настройках'), 'console-err');
-    consolePrint(tf('Погода: {value}', { value: kind }), 'console-ok');
-    return;
+    if (!weather.enabled) {
+      return { ok: false, lines: [cmdInfo(tr('Погода отключена в настройках'), 'err'),
+        cmdInfo(tf('Погода: {value}', { value: kind }), 'ok')] };
+    }
+    return cmdResult(true, tf('Погода: {value}', { value: kind }));
   }
   if (cmd === 'fly') {
     const a = (args[0] || '').toLowerCase();
@@ -1996,13 +2123,77 @@ function consoleRunCommand(rawLine) {
     if (a === '') on = !player.flying;
     else if (a === 'on' || a === '1' || a === 'true' || a === 'вкл') on = true;
     else if (a === 'off' || a === '0' || a === 'false' || a === 'выкл') on = false;
-    else { usage('/fly <on|off>'); return; }
+    else return usage('/fly <on|off>');
     player.flying = on;
     if (on) player.vel.y = 0;
-    consolePrint(tr(on ? 'Полёт включён' : 'Полёт выключен'), 'console-ok');
-    return;
+    return cmdResult(true, tr(on ? 'Полёт включён' : 'Полёт выключен'));
   }
-  consolePrint(tf('Неизвестная команда: {cmd}. Введите /help.', { cmd }), 'console-err');
+  if (cmd === 'life') {
+    const mode = normalizeLifeArg(args[0]);
+    if (mode === undefined) return usage('/life [stop|stop_all|play]');
+    if (mode === null) return { ok: true, lines: lifeStatusLines() };
+    applyLifeMode(mode);
+    persistCurrentWorld(true);
+    return { ok: true, lines: lifeStatusLines(mode) };
+  }
+  if (cmd === 'reset') {
+    const plan = parseResetArgs(args, activeWorld ? activeWorld.seed : SEED, () => pickWorldSeed());
+    if (plan.error) return usage('/reset | /reset new | /reset new <сид>');
+    requestResetConfirmation(plan.seed, source, plan.mode);
+    return {
+      ok: true, resetRequested: true, stopProgram: true,
+      lines: [cmdInfo(tr('Подтвердите перегенерацию мира в диалоге.'), 'info')],
+    };
+  }
+  if (cmd === 'setblock') {
+    const plan = parseSetBlock(args, org);
+    if (plan.error === 'usage') return usage('/setblock <x> <y> <z> <блок>');
+    if (plan.error === 'coords') return cmdErr(tr('Нужны числовые координаты (можно ~).'));
+    if (plan.error === 'height') return cmdErr(tf('Высота должна быть от 0 до {max}.', { max: HEIGHT - 1 }));
+    if (plan.error === 'block') return cmdErr(tf('Неизвестный блок: {name}', { name: args[3] || '' }));
+    if (!commandPlaceBlock(plan.x, plan.y, plan.z, plan.id)) return cmdErr(tr('Не удалось изменить блок.'));
+    renderer.shadowMap.needsUpdate = true;
+    return cmdResult(true, tf('Блок установлен: X {x}, Y {y}, Z {z} → {block}', {
+      x: plan.x, y: plan.y, z: plan.z, block: blockName(plan.id),
+    }));
+  }
+  if (cmd === 'fill') {
+    const plan = parseFill(args, org);
+    if (plan.error === 'usage') return usage('/fill <x1> <y1> <z1> <x2> <y2> <z2> <блок>');
+    if (plan.error === 'coords') return cmdErr(tr('Нужны числовые координаты (можно ~).'));
+    if (plan.error === 'height') return cmdErr(tf('Высота должна быть от 0 до {max}.', { max: HEIGHT - 1 }));
+    if (plan.error === 'block') return cmdErr(tf('Неизвестный блок: {name}', { name: args[6] || '' }));
+    if (plan.error === 'volume') {
+      return cmdErr(tf('Слишком большой объём: {n} блоков (максимум {max})', { n: plan.volume, max: plan.max }));
+    }
+    let placed = 0;
+    for (let y = plan.minY; y <= plan.maxY; y++) {
+      for (let z = plan.minZ; z <= plan.maxZ; z++) {
+        for (let x = plan.minX; x <= plan.maxX; x++) {
+          if (commandPlaceBlock(x, y, z, plan.id)) placed++;
+        }
+      }
+    }
+    renderer.shadowMap.needsUpdate = true;
+    // Один общий markDirty вокруг всего объёма: setBlock уже пометил чанки,
+    // а границы должны пересобраться и у соседей.
+    world.markDirtyAround(plan.minX, plan.minY, plan.minZ);
+    world.markDirtyAround(plan.maxX, plan.maxY, plan.maxZ);
+    return cmdResult(true, tf('Заполнено блоков: {n}', { n: placed }));
+  }
+  return cmdErr(tf('Неизвестная команда: {cmd}. Введите /help.', { cmd }));
+}
+
+function consoleRunCommand(rawLine) {
+  const raw = String(rawLine || '').trim();
+  if (!raw) return;
+  consolePrint('> ' + raw, 'console-echo');
+  const res = executeCommand(raw, { source: 'console' });
+  if (res.clearLog && consoleLogEl) consoleLogEl.innerHTML = '';
+  for (const line of res.lines || []) {
+    consolePrint(line.text, line.type === 'err' ? 'console-err' : (line.type === 'ok' ? 'console-ok' : ''));
+  }
+  if (res.close) closeConsole();
 }
 
 function openConsole() {
@@ -2079,6 +2270,336 @@ window.addEventListener('keydown', (e) => {
   closeConsole();
 }, true);
 
+// ---------- Компьютер (v1.3.1) ----------
+let computerOpen = false;
+let computerOrigin = null;
+let computerRunner = null;
+const computerEl = document.getElementById('computer-ui');
+const computerRowsEl = document.getElementById('computer-rows');
+const computerStatusEl = document.getElementById('computer-status');
+const computerRunBtn = document.getElementById('computer-run');
+const computerSaveBtn = document.getElementById('computer-save');
+const computerAddBtn = document.getElementById('computer-add');
+const computerCloseBtn = document.getElementById('computer-close');
+
+function computerLog(text, type = 'info') {
+  if (!computerStatusEl) return;
+  const line = document.createElement('div');
+  line.className = 'computer-log-line' + (type === 'err' ? ' err' : (type === 'ok' ? ' ok' : ''));
+  line.textContent = String(text);
+  computerStatusEl.appendChild(line);
+  while (computerStatusEl.children.length > 120) computerStatusEl.removeChild(computerStatusEl.firstChild);
+  computerStatusEl.scrollTop = computerStatusEl.scrollHeight;
+}
+function computerClearLog() { if (computerStatusEl) computerStatusEl.innerHTML = ''; }
+
+function computerReadRows() {
+  if (!computerRowsEl) return [];
+  return [...computerRowsEl.querySelectorAll('input.computer-command')].map((el) => el.value);
+}
+function computerRenumberRows() {
+  if (!computerRowsEl) return;
+  [...computerRowsEl.querySelectorAll('.computer-row')].forEach((row, i) => {
+    const no = row.querySelector('.computer-line-no');
+    if (no) no.textContent = String(i + 1);
+  });
+}
+function computerBuildRows(lines = []) {
+  if (!computerRowsEl) return;
+  computerRowsEl.innerHTML = '';
+  const src = Array.isArray(lines) && lines.length ? lines : [''];
+  for (const line of src.slice(0, MAX_PROGRAM_LINES)) computerAppendRow(line);
+  computerRenumberRows();
+}
+function computerAppendRow(value = '') {
+  if (!computerRowsEl) return;
+  const row = document.createElement('div');
+  row.className = 'computer-row';
+  const no = document.createElement('span');
+  no.className = 'computer-line-no';
+  row.appendChild(no);
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'computer-command';
+  input.spellcheck = false;
+  input.autocomplete = 'off';
+  input.setAttribute('data-i18n-skip', '');
+  input.placeholder = tr('Команда… например /setblock ~ ~-1 ~ stone');
+  input.value = String(value ?? '');
+  input.addEventListener('keydown', (e) => {
+    if (e.code === 'Enter') { e.preventDefault(); runComputerProgram(); }
+    e.stopPropagation();
+  });
+  row.appendChild(input);
+  const makeBtn = (act, symbol, titleKey) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'computer-mini';
+    b.textContent = symbol;
+    b.title = tr(titleKey);
+    b.setAttribute('aria-label', tr(titleKey));
+    b.addEventListener('click', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      const lines = computerReadRows();
+      const i = [...computerRowsEl.querySelectorAll('.computer-row')].indexOf(row);
+      if (act === 'up' && i > 0) { [lines[i - 1], lines[i]] = [lines[i], lines[i - 1]]; }
+      else if (act === 'down' && i >= 0 && i < lines.length - 1) { [lines[i + 1], lines[i]] = [lines[i], lines[i + 1]]; }
+      else if (act === 'del') {
+        lines.splice(i, 1);
+        if (!lines.length) lines.push('');
+      } else return;
+      computerBuildRows(lines);
+      const j = act === 'up' ? Math.max(0, i - 1) : (act === 'down' ? Math.min(lines.length - 1, i + 1) : Math.min(i, lines.length - 1));
+      const next = computerRowsEl.querySelectorAll('input.computer-command')[j];
+      if (next) next.focus();
+    });
+    return b;
+  };
+  row.appendChild(makeBtn('up', '↑', 'Переместить команду выше'));
+  row.appendChild(makeBtn('down', '↓', 'Переместить команду ниже'));
+  row.appendChild(makeBtn('del', '✕', 'Удалить команду'));
+  computerRowsEl.appendChild(row);
+}
+
+function refreshComputerLanguage() {
+  const set = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
+  set('computer-title', tr('Компьютер'));
+  set('computer-hint', tr('Список команд выполняется по очереди с паузой 0,2 с. ~ и {x}/{y}/{z} считаются от этого блока.'));
+  set('computer-save', tr('Сохранить'));
+  set('computer-run', tr('Выполнить'));
+  set('computer-close', tr('Закрыть'));
+  set('computer-add', tr('+ Добавить команду'));
+  set('computer-help-title', tr('Подсказка'));
+  set('computer-help', tr('Доступны все команды консоли, а также /setblock, /fill, /life и /reset. /fill — до 4096 блоков. Максимум 64 строки; ошибка останавливает программу. /reset требует подтверждения и останавливает программу.'));
+  set('computer-status-title', tr('Журнал'));
+  if (computerRowsEl) {
+    for (const el of computerRowsEl.querySelectorAll('input.computer-command')) {
+      el.placeholder = tr('Команда… например /setblock ~ ~-1 ~ stone');
+    }
+  }
+}
+
+function computerRunnerEvent(ev) {
+  if (!ev) return;
+  if (ev.type === 'start') {
+    if (computerRunBtn) computerRunBtn.disabled = true;
+    computerLog(tf('Запуск программы: {n} команд.', { n: ev.count }), 'info');
+    return;
+  }
+  if (ev.type === 'result') {
+    const res = ev.result || {};
+    if (res.clearLog) computerClearLog();
+    for (const line of res.lines || []) computerLog(line.text, line.type || (ev.ok ? 'ok' : 'err'));
+    if (ev.ok === false) computerLog(tf('Ошибка в строке {n}: {err}', { n: ev.index + 1, err: ev.error || 'error' }), 'err');
+    if (res.stopProgram && computerRunner && computerRunner.running) computerRunner.stop('reset');
+    if (res.close) closeComputerUI();
+    return;
+  }
+  if (ev.type === 'end') {
+    if (computerRunBtn) computerRunBtn.disabled = false;
+    if (ev.reason === 'done') computerLog(tf('Программа выполнена: {n} команд.', { n: ev.count }), 'ok');
+    else if (ev.reason === 'error') computerLog(tf('Программа остановлена из-за ошибки: {err}', { err: ev.error || 'error' }), 'err');
+    else if (ev.reason === 'reset') computerLog(tr('Программа остановлена: ожидает подтверждения /reset.'), 'info');
+    else computerLog(tr('Программа остановлена.'), 'info');
+  }
+}
+if (computerRunner === null) {
+  computerRunner = new ProgramRunner({
+    execute: (line, meta) => executeCommand(line, { source: 'computer', origin: meta.origin }),
+  });
+}
+
+function saveComputerProgram({ quiet = false } = {}) {
+  if (!computerOrigin) return false;
+  const raw = computerReadRows();
+  const nonEmpty = raw.filter((l) => cleanProgramLine(l));
+  if (nonEmpty.length > MAX_PROGRAM_LINES) {
+    computerLog(tf('Слишком много команд: {n}. Максимум — {max}.', { n: nonEmpty.length, max: MAX_PROGRAM_LINES }), 'err');
+    return false;
+  }
+  const lines = normalizeProgram(raw);
+  world.setProgram(computerOrigin.x, computerOrigin.y, computerOrigin.z, lines);
+  persistCurrentWorld(true);
+  if (!quiet) {
+    computerLog(tf('Программа сохранена: {n} команд.', { n: lines.length }), 'ok');
+    computerBuildRows(lines);
+  }
+  return true;
+}
+
+function runComputerProgram() {
+  if (!computerOrigin) return false;
+  if (computerRunner && computerRunner.running) return false;
+  const raw = computerReadRows();
+  const nonEmpty = raw.filter((l) => cleanProgramLine(l));
+  if (!nonEmpty.length) { computerLog(tr('Добавьте хотя бы одну команду.'), 'err'); return false; }
+  if (nonEmpty.length > MAX_PROGRAM_LINES) {
+    computerLog(tf('Слишком много команд: {n}. Максимум — {max}.', { n: nonEmpty.length, max: MAX_PROGRAM_LINES }), 'err');
+    return false;
+  }
+  if (!saveComputerProgram({ quiet: true })) return false;
+  const lines = normalizeProgram(raw);
+  const started = computerRunner.start(lines, computerOrigin, { onEvent: computerRunnerEvent });
+  if (!started.ok) {
+    computerLog(tf('Не удалось запустить программу: {err}', { err: started.error }), 'err');
+    return false;
+  }
+  return true;
+}
+
+function openComputer(hit) {
+  if (computerOpen) return true;
+  if (!hit || !computerEl || !worldStarted) return true;
+  if (computerRunner && computerRunner.running) { flashHint(tr('Программа ещё выполняется')); return true; }
+  computerOpen = true;
+  computerOrigin = { x: hit.x, y: hit.y, z: hit.z };
+  pauseGame();
+  if (pauseEl) pauseEl.classList.add('hidden');
+  player.uiOpen = true;
+  refreshComputerLanguage();
+  computerClearLog();
+  const program = world.getProgram(hit.x, hit.y, hit.z);
+  computerBuildRows(program || ['']);
+  computerEl.classList.remove('hidden');
+  computerLog(tr('Компьютер открыт. Программа хранится в этом блоке; при сносе блока она удаляется.'), 'info');
+  const first = computerRowsEl ? computerRowsEl.querySelector('input.computer-command') : null;
+  setTimeout(() => { try { first?.focus(); } catch { /* ignore */ } }, 0);
+  return true;
+}
+
+function closeComputerUI() {
+  if (!computerOpen) return;
+  computerOpen = false;
+  if (computerRunner && computerRunner.running) computerRunner.cancel();
+  computerOrigin = null;
+  if (computerEl) computerEl.classList.add('hidden');
+  for (const el of computerRowsEl ? computerRowsEl.querySelectorAll('input') : []) { try { el.blur(); } catch { /* ignore */ } }
+  if (player.paused) startPlaying();
+  else player.uiOpen = false;
+}
+
+if (computerSaveBtn) computerSaveBtn.addEventListener('click', (e) => { e.preventDefault(); saveComputerProgram(); });
+if (computerRunBtn) computerRunBtn.addEventListener('click', (e) => { e.preventDefault(); runComputerProgram(); });
+if (computerCloseBtn) computerCloseBtn.addEventListener('click', (e) => { e.preventDefault(); closeComputerUI(); });
+if (computerAddBtn) computerAddBtn.addEventListener('click', (e) => {
+  e.preventDefault();
+  const count = computerReadRows().length;
+  if (count >= MAX_PROGRAM_LINES) {
+    computerLog(tf('Слишком много команд: {n}. Максимум — {max}.', { n: count, max: MAX_PROGRAM_LINES }), 'err');
+    return;
+  }
+  computerAppendRow('');
+  computerRenumberRows();
+  const inputs = computerRowsEl ? computerRowsEl.querySelectorAll('input.computer-command') : [];
+  inputs[inputs.length - 1]?.focus();
+});
+if (computerEl) computerEl.addEventListener('click', (e) => { if (e.target === computerEl) closeComputerUI(); });
+window.addEventListener('keydown', (e) => {
+  if (!computerOpen || e.code !== 'Escape') return;
+  e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+  closeComputerUI();
+}, true);
+
+// ---------- /reset: двойное подтверждение и перегенерация ----------
+let pendingReset = null;
+const resetConfirm1El = document.getElementById('reset-confirm-1');
+const resetConfirm2El = document.getElementById('reset-confirm-2');
+
+function refreshResetLanguage() {
+  const set = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
+  set('reset-title-1', tr('ВЫ УВЕРЕНЫ?'));
+  set('reset-no-1', tr('Нет, я случайно!'));
+  set('reset-yes-1', tr('Я знаю что делаю, не мешайте!'));
+  set('reset-title-2', tr('ТОЧНО!?'));
+  set('reset-no-2', tr('Нет, я опять случайно нажал!'));
+  set('reset-yes-2', tr('ДА, ДА! Я УВЕРЕН В ЭТОМ!!!'));
+  if (pendingReset) {
+    set('reset-summary-1', tf('Мир будет перегенерирован. Новый сид: {seed}. Правки блоков будут стёрты, программы Компьютеров сохранятся.', { seed: pendingReset.seed }));
+    set('reset-summary-2', tf('Последнее предупреждение. Сид: {seed}. Это действие нельзя отменить кнопкой «Назад»; старые правки останутся только в версиях.', { seed: pendingReset.seed }));
+  }
+}
+function notifyCommandSource(source, text, type = 'info') {
+  if (source === 'console') {
+    consolePrint(text, type === 'err' ? 'console-err' : (type === 'ok' ? 'console-ok' : ''));
+  } else if (source === 'computer') {
+    computerLog(text, type);
+  } else {
+    flashHint(text);
+  }
+}
+function hideResetModals() {
+  if (resetConfirm1El) resetConfirm1El.classList.add('hidden');
+  if (resetConfirm2El) resetConfirm2El.classList.add('hidden');
+}
+function requestResetConfirmation(seed, source, mode = 'same') {
+  pendingReset = { seed: Number(seed) | 0, source, mode };
+  refreshResetLanguage();
+  if (resetConfirm2El) resetConfirm2El.classList.add('hidden');
+  if (resetConfirm1El) resetConfirm1El.classList.remove('hidden');
+  setTimeout(() => { try { document.getElementById('reset-no-1')?.focus(); } catch { /* ignore */ } }, 0);
+}
+function cancelResetConfirmation() {
+  if (!pendingReset) { hideResetModals(); return; }
+  const { source } = pendingReset;
+  pendingReset = null;
+  hideResetModals();
+  notifyCommandSource(source, tr('Перегенерация мира отменена.'), 'info');
+}
+function confirmResetFirst() {
+  if (!pendingReset) return;
+  if (resetConfirm1El) resetConfirm1El.classList.add('hidden');
+  if (resetConfirm2El) resetConfirm2El.classList.remove('hidden');
+  setTimeout(() => { try { document.getElementById('reset-no-2')?.focus(); } catch { /* ignore */ } }, 0);
+}
+async function confirmResetSecond() {
+  if (!pendingReset) return;
+  const plan = pendingReset;
+  pendingReset = null;
+  hideResetModals();
+  await performWorldReset(plan);
+}
+async function performWorldReset(plan) {
+  if (!activeWorld) {
+    notifyCommandSource(plan.source, tr('Не удалось перегенерировать мир: нет активного мира.'), 'err');
+    return;
+  }
+  const id = activeWorld.id, sid = activeWorld.storageId;
+  // Главный предохранитель: после очистки и до перезагрузки никакой
+  // автосейв/beforeunload не должен вернуть старые правки обратно.
+  suppressAutoSave = true;
+  try {
+    // Сохраняем текущее состояние и программы, затем делаем снимок для «Версий».
+    world.saveEdits();
+    try { captureVersionBeforeSave(sid, { now: Date.now(), reason: 'auto' }); } catch { /* не мешаем сбросу */ }
+    storage.removeItem(EDITS_PREFIX + sid);
+    storage.removeItem(META_PREFIX + sid);
+    // Программы лежат в отдельном ключе и намеренно не удаляются.
+    const updated = touchWorldRecord(id, {
+      now: Date.now(), played: true, seed: plan.seed, player: null, life: 'play',
+    });
+    if (updated) activeWorld = updated;
+    const target = worldUrl(id, true);
+    if (storage.mode === 'indexeddb') {
+      await storage.flush();
+      location.href = target;
+    } else {
+      location.href = target;
+    }
+  } catch (err) {
+    suppressAutoSave = false;
+    notifyCommandSource(plan.source, tf('Не удалось перегенерировать мир: {err}', { err: String(err && err.message ? err.message : err) }), 'err');
+  }
+}
+document.getElementById('reset-no-1')?.addEventListener('click', (e) => { e.preventDefault(); cancelResetConfirmation(); });
+document.getElementById('reset-yes-1')?.addEventListener('click', (e) => { e.preventDefault(); confirmResetFirst(); });
+document.getElementById('reset-no-2')?.addEventListener('click', (e) => { e.preventDefault(); cancelResetConfirmation(); });
+document.getElementById('reset-yes-2')?.addEventListener('click', (e) => { e.preventDefault(); confirmResetSecond(); });
+window.addEventListener('keydown', (e) => {
+  if (e.code !== 'Escape' || !pendingReset) return;
+  e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+  cancelResetConfirmation();
+}, true);
+
 // ---------- Спавн ----------
 function findSpawn() {
   for (let r = 0; r < 40; r += 2) {
@@ -2086,7 +2607,12 @@ function findSpawn() {
       const x = Math.floor(Math.cos(a) * r * 4);
       const z = Math.floor(Math.sin(a) * r * 4);
       const h = world.continentAt(x, z);
-      if (h > WATER_LEVEL + 2 && h < HEIGHT - 20) return { x, z, h };
+      const b = biomeAt(x, z, world.noise, h, WATER_LEVEL);
+      // Не спавним в лавовом море и в вулканических равнинах: там нет урона,
+      // но игрок может появиться над руслом лавы. Ищем обычную сушу.
+      if (b !== 'lava_sea' && b !== 'volcanic' && h > WATER_LEVEL + 2 && h < HEIGHT - 20) {
+        return { x, z, h };
+      }
     }
   }
   return { x: 0, z: 0, h: world.continentAt(0, 0) };
@@ -2551,7 +3077,10 @@ const clock = new THREE.Clock();
 let acc = 0, frames = 0, fps = 0;
 let saveTimer = 0, lastSaveOk = true;
 let waterAcc = 0;
+let lavaAcc = 0;
+let simTime = 0;
 const WATER_TICK_BUDGET_MS = 2;
+const LAVA_TICK_BUDGET_MS = 1.5;
 let waterChangedThisFrame = false;
 let lastHudText = '';
 const shadowSunAnchor = { x: NaN, y: NaN, z: NaN };
@@ -2572,13 +3101,16 @@ function frame() {
     return;
   }
   const dt = Math.min(clock.getDelta(), 0.1);
-  const t = clock.elapsedTime;
+  const lifeRunning = lifeMode === 'play';
+  if (worldStarted && lifeRunning) simTime += dt;
+  const t = simTime;
+  const menuT = clock.elapsedTime;
 
   if (!worldStarted) {
     sky.position.copy(camera.position);
-    sky.material.uniforms.uTime.value = t;
+    sky.material.uniforms.uTime.value = menuT;
     updateDayNight();
-    post.render(scene, camera, t);
+    post.render(scene, camera, menuT);
     requestAnimationFrame(frame);
     return;
   }
@@ -2588,11 +3120,13 @@ function frame() {
     updatePhotoCamera(dt);
     updateQueue(photo.pos);
     processQueue(photo.pos);
-    const ws = weather.update(dt, { timeOfDay, biome: currentBiome(photo.pos.x, photo.pos.z) });
-    tickDayNight(dt);
+    const ws = lifeRunning
+      ? weather.update(dt, { timeOfDay, biome: currentBiome(photo.pos.x, photo.pos.z) })
+      : weather.state;
+    if (lifeRunning) tickDayNight(dt);
     if (ws.flash > 0.001 || lastWeatherFlash > 0.001) updateDayNight();
     lastWeatherFlash = ws.flash;
-    updateWeatherVisuals(dt, photo.pos, ws);
+    if (lifeRunning) updateWeatherVisuals(dt, photo.pos, ws);
 
     const shadowWorldSize = sun.shadow.camera.right * 2;
     const texelSize = shadowWorldSize / Math.max(1, sun.shadow.mapSize.x);
@@ -2641,17 +3175,24 @@ function frame() {
     return;
   }
 
-  player.update(dt);
+  // stop_all замораживает игрока (движение, прыжки, установка/ломание).
+  // Взгляд мышью при этом работает: yaw/pitch меняет mousemove, не update.
+  if (lifeMode === 'stop_all') player.keys.clear();
+  else player.update(dt);
   updateQueue();
   processQueue();
-  const ws = weather.update(dt, { timeOfDay, biome: currentBiome(player.pos.x, player.pos.z) });
-  tickDayNight(dt);
-  if (ws.flash > 0.001 || lastWeatherFlash > 0.001) updateDayNight();
-  lastWeatherFlash = ws.flash;
-  updateWeatherVisuals(dt, player.pos, ws);
+  const ws = lifeRunning
+    ? weather.update(dt, { timeOfDay, biome: currentBiome(player.pos.x, player.pos.z) })
+    : weather.state;
+  if (lifeRunning) {
+    tickDayNight(dt);
+    if (ws.flash > 0.001 || lastWeatherFlash > 0.001) updateDayNight();
+    lastWeatherFlash = ws.flash;
+    updateWeatherVisuals(dt, player.pos, ws);
+  }
 
-  // ---- Вода: порция симуляции по расписанию (не каждый кадр) ----
-  if (waterSim.enabled !== false) {
+  // ---- Вода и лава: только при /life play (stop/stop_all замораживают) ----
+  if (lifeRunning && waterSim.enabled !== false) {
     waterAcc += dt;
     if (waterAcc >= 1 / waterSpeed) {
       waterAcc = 0;
@@ -2664,8 +3205,21 @@ function frame() {
       if (n) waterChangedThisFrame = true;
     }
   }
+  if (lifeRunning && waterSim.enabled !== false) {
+    lavaAcc += dt;
+    if (lavaAcc >= LAVA_TICK_SECONDS) {
+      lavaAcc = 0;
+      const t0 = performance.now();
+      let n = 0;
+      for (let pass = 0; pass < 2 && performance.now() - t0 < LAVA_TICK_BUDGET_MS; pass++) {
+        n += lavaSim.tick(player.pos);
+        if (!lavaSim.active.size) break;
+      }
+      if (n) waterChangedThisFrame = true;
+    }
+  }
 
-  const wantShot = player.enabled && !inventoryOpen && !player.paused && !photoMode;
+  const wantShot = player.enabled && !inventoryOpen && !player.paused && !photoMode && lifeMode !== 'stop_all';
   const hit = wantShot ? raycast() : null;
   if (hit) {
     highlight.visible = true;
@@ -2792,6 +3346,12 @@ function frame() {
       hud = `Carbocraft · 种子 ${SEED}\nFPS ${fps}   区块 ${world.chunks.size}   网格 ${meshMsAvg.toFixed(1)} 毫秒   ${hour}:00 · ${qLabel}\n` +
         `X ${player.pos.x.toFixed(1)}  Y ${player.pos.y.toFixed(1)}  Z ${player.pos.z.toFixed(1)}\n` +
         `${mode}   方块：${curBlockName}\n${weatherLabel(ws)}`;
+    } else if (getLanguage() === 'hi') {
+      hud = tf('Carbocraft · сид {seed}\nFPS {fps}   чанков {chunks}   меш {mesh} мс   {hour}:00 · {q}\nX {x}  Y {y}  Z {z}\n{mode}   блок: {block}\n{weather}', {
+        seed: SEED, fps, chunks: world.chunks.size, mesh: meshMsAvg.toFixed(1), hour, q: qLabel,
+        x: player.pos.x.toFixed(1), y: player.pos.y.toFixed(1), z: player.pos.z.toFixed(1),
+        mode, block: curBlockName, weather: weatherLabel(ws),
+      });
     } else {
       hud = `Carbocraft · seed ${SEED}\nFPS ${fps}   чанков ${world.chunks.size}   меш ${meshMsAvg.toFixed(1)} мс   ${hour}:00 · ${qLabel}\n` +
         `X ${player.pos.x.toFixed(1)}  Y ${player.pos.y.toFixed(1)}  Z ${player.pos.z.toFixed(1)}\n` +
@@ -2863,6 +3423,11 @@ window.__carbocraft = {
   get quality() { return currentQuality; },
   get postMode() { return post.mode; },
   get activeWorld() { return activeWorld; },
+  get lifeMode() { return lifeMode; },
+  get resetPending() { return pendingReset ? { ...pendingReset } : null; },
+  get computerState() {
+    return { open: computerOpen, origin: computerOrigin ? { ...computerOrigin } : null, running: !!computerRunner?.running };
+  },
   get worlds() { return listSavedWorlds(); },
   get trash() { return loadTrash(); },
   get gallery() { return loadGallery(); },
@@ -2870,7 +3435,7 @@ window.__carbocraft = {
   meshStats() {
     let meshes = 0, verts = 0;
     for (const [, c] of world.chunks) {
-      for (const k of ['mesh', 'transMesh', 'plantMesh', 'glassMesh', 'waterMesh']) {
+      for (const k of ['mesh', 'transMesh', 'plantMesh', 'glassMesh', 'waterMesh', 'lavaMesh']) {
         if (c[k]) { meshes++; verts += c[k].geometry.attributes.position.count; }
       }
     }
@@ -3066,6 +3631,8 @@ function refreshUiLanguage() {
   const consoleHint = document.getElementById('console-hint');
   if (consoleHint) consoleHint.textContent = tr('T — консоль · Esc — закрыть');
   if (consoleInputEl) consoleInputEl.placeholder = tr('Команда… (/help — список)');
+  refreshComputerLanguage();
+  refreshResetLanguage();
   buildHotbar();
   buildInventory();
   updateToolUI();

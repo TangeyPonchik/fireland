@@ -124,6 +124,10 @@ export const B = {
   MAGMA: 71,
   VOLCANIC_BRICKS: 72,
   CHARRED_LOG: 73,
+
+  // --- v1.3.1: Hot World ---
+  LAVA: 74,
+  COMPUTER: 75,
 };
 
 // id -> группа в инвентаре (вкладки). Внутри группы порядок = PLACEABLE.
@@ -255,6 +259,15 @@ export const BLOCKS = {
   [B.MAGMA]:        C('магма', 'magma', { light: 11, emissive: true, hardness: 1.2 }),
   [B.VOLCANIC_BRICKS]: C('вулканический кирпич', 'volcanic_bricks', { hardness: 1.8 }),
   [B.CHARRED_LOG]:  T('обугленное бревно', { top: 'charred_log', side: 'charred_log', bottom: 'charred_log' }, { hardness: 1 }),
+
+  // --- v1.3.1: Hot World ---
+  // Лава — второй жидкий блок. Уровни и источники хранятся в тех же массивах
+  // чанка, что и у воды: в одной клетке не может быть одновременно двух
+  // жидкостей. Светится и проходит через отдельный шейдер/материал.
+  [B.LAVA]:         C('лава', 'lava', { solid: false, opaque: false, occluder: false, liquid: true, transparent: true, light: 12, emissive: true }),
+  // Компьютер — командный блок с редактором программ. Экран светится слабо,
+  // чтобы блок было видно в пещерах и тёмных постройках.
+  [B.COMPUTER]:     C('компьютер', 'computer', { light: 6, emissive: true, hardness: 2 }),
 };
 
 // Что вода может залить: воздух и растения (в них вода «стоит» и топит ростки).
@@ -550,7 +563,7 @@ export function groupOf(id) {
   if (id === B.GLASS || id === B.ICE || id === B.PANE_GLASS || id === B.GLASS_FRAME ||
       id === B.PACKED_ICE || id === B.BLUE_ICE || id === B.ICE_BRICKS) return 'glass';
   if (id === B.TORCH || id === B.GLOWSTONE || id === B.LAMP || id === B.FURNACE || id === B.WATER ||
-      id === B.GRATE || id === B.CRYSTAL || id === B.MAGMA) return 'light';
+      id === B.GRATE || id === B.CRYSTAL || id === B.MAGMA || id === B.LAVA || id === B.COMPUTER) return 'light';
   if (id === B.STAIRS_COBBLE || id === B.STAIRS_STONE_BRICK || id === B.SLAB_STONE || id === B.SLAB_SANDSTONE || id === B.BRICKS) return 'decor';
   return 'stone';
 }

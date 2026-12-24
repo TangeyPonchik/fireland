@@ -2,11 +2,14 @@
 // правки автоматически попадают в список версий (до 10 автоснимков).
 // Ручные версии, созданные кнопкой «Сохранить версию», не вытесняются.
 
-import { storage as defaultStorage } from './storage.js?v=1300e';
+import { storage as defaultStorage } from './storage.js?v=1310';
 
 export const VERSIONS_PREFIX = 'carbocraft3:versions:';
 export const EDITS_PREFIX = 'carbocraft2:edits:';
 export const META_PREFIX = 'carbocraft2:meta:';
+// Программы Компьютеров лежат отдельно от правок блоков: /reset стирает
+// правки, но не должен уничтожать то, что игрок написал в Компьютерах.
+export const PROGRAMS_PREFIX = 'carbocraft3:programs:';
 export const MAX_VERSIONS = 10;
 
 function hashString(s) {

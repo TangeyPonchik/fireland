@@ -1,11 +1,16 @@
-import { Noise, BIOMES, biomeAt } from './noise.js?v=1300e';
-import { B, BLOCKS } from './blocks.js?v=1300e';
-import { storage } from './storage.js?v=1300e';
-import { captureVersionBeforeSave, EDITS_PREFIX, META_PREFIX } from './versions.js?v=1300e';
+import { Noise, BIOMES, biomeAt, landBiomeAt } from './noise.js?v=1310';
+import { B, BLOCKS } from './blocks.js?v=1310';
+import { storage } from './storage.js?v=1310';
+import { captureVersionBeforeSave, EDITS_PREFIX, META_PREFIX, PROGRAMS_PREFIX } from './versions.js?v=1310';
+import { lavaRiverCellsForChunk } from './lavarivers.js?v=1310';
 
 export const CHUNK = 16;
 export const HEIGHT = 96;
 export const WATER_LEVEL = 34;
+// Верхний уровень лавы в морях и реках. Он выше уровня воды: бассейн
+// Лавового моря вырезается в суше, а не на дне океана.
+export const LAVA_LEVEL = 41;
+export const MAX_PROGRAM_LINES = 64;
 
 export class World {
   constructor(seed = 20260101, storageId = seed) {
@@ -20,6 +25,11 @@ export class World {
     // Метаданные (поворот двери/ступени, пол/потолок плиты) хранятся
     // отдельной картой, чтобы старый формат правок блоков остался читаемым.
     this.metaEdits = new Map();
+    // Программы Компьютеров: ключ "x,y,z" -> массив строк. Хранятся отдельно
+    // от правок блоков, чтобы /reset и восстановление версий не теряли код.
+    this.programs = new Map();
+    this._lastSavedPrograms = null;
+    this._riverCache = new Map();
     // Наблюдатель изменений для истории Undo/Redo (см. history.js).
     this.onEdit = null;
     // Сколько правок отбраковано при загрузке (битые/вне диапазона)
@@ -59,21 +69,45 @@ export class World {
       console.warn('Не удалось сохранить мир:', e);
       return false;
     }
+    let programsJson = null;
+    try {
+      if (this.programs.size) {
+        const po = {};
+        for (const [k, lines] of this.programs) {
+          if (Array.isArray(lines) && lines.length) po[k] = lines.slice(0, MAX_PROGRAM_LINES);
+        }
+        if (Object.keys(po).length) programsJson = JSON.stringify(po);
+      }
+    } catch (e) {
+      console.warn('Не удалось сохранить программы Компьютеров:', e);
+      return false;
+    }
+    const editsChanged = editsJson !== this._lastSavedEdits || metaJson !== this._lastSavedMeta;
+    const programsChanged = programsJson !== this._lastSavedPrograms;
     // Ничего не изменилось с прошлой записи — не трогаем хранилище и версии.
-    if (editsJson === this._lastSavedEdits && metaJson === this._lastSavedMeta) return true;
+    if (!editsChanged && !programsChanged) return true;
     try {
       // Автоснимок предыдущей версии — строго до перезаписи ключей мира.
-      try { captureVersionBeforeSave(this.storageId); } catch { /* снимок не должен мешать сохранению */ }
-      // storage.setItem в режиме IndexedDB только ставит запись в очередь на
-      // фоне; долговечность подтверждает storage.flush() (см. main.js).
-      storage.setItem(`${EDITS_PREFIX}${this.storageId}`, editsJson);
-      if (metaJson) {
-        storage.setItem(`${META_PREFIX}${this.storageId}`, metaJson);
-      } else {
-        storage.removeItem(`${META_PREFIX}${this.storageId}`);
+      if (editsChanged) {
+        try { captureVersionBeforeSave(this.storageId); } catch { /* снимок не должен мешать сохранению */ }
+        // storage.setItem в режиме IndexedDB только ставит запись в очередь на
+        // фоне; долговечность подтверждает storage.flush() (см. main.js).
+        storage.setItem(`${EDITS_PREFIX}${this.storageId}`, editsJson);
+        if (metaJson) {
+          storage.setItem(`${META_PREFIX}${this.storageId}`, metaJson);
+        } else {
+          storage.removeItem(`${META_PREFIX}${this.storageId}`);
+        }
       }
-      this._lastSavedEdits = editsJson;
-      this._lastSavedMeta = metaJson;
+      if (programsChanged) {
+        if (programsJson) storage.setItem(`${PROGRAMS_PREFIX}${this.storageId}`, programsJson);
+        else storage.removeItem(`${PROGRAMS_PREFIX}${this.storageId}`);
+      }
+      if (editsChanged) {
+        this._lastSavedEdits = editsJson;
+        this._lastSavedMeta = metaJson;
+      }
+      if (programsChanged) this._lastSavedPrograms = programsJson;
       return true;
     } catch (e) {
       // Ошибка записи (нет доступа к хранилищу/переполнение) — сообщаем честно.
@@ -90,9 +124,9 @@ export class World {
       const raw = storage.getItem(`${EDITS_PREFIX}${this.storageId}`);
       this._lastSavedEdits = raw || null;
       this._lastSavedMeta = null;
-      if (!raw) return 0;
+      if (!raw) { this.loadPrograms(); return 0; }
       const out = JSON.parse(raw);
-      if (!out || typeof out !== 'object') return 0;
+      if (!out || typeof out !== 'object') { this.loadPrograms(); return 0; }
       let n = 0;
       for (const k of Object.keys(out)) {
         const m = new Map();
@@ -122,8 +156,55 @@ export class World {
           }
         }
       } catch { /* битые метаданные не мешают открыть блоки */ }
+      this.loadPrograms();
       return n;
-    } catch (e) { return 0; }
+    } catch (e) { this.loadPrograms(); return 0; }
+  }
+
+  // ---- Программы Компьютеров ----
+  loadPrograms() {
+    this.programs.clear();
+    this._lastSavedPrograms = null;
+    try {
+      const raw = storage.getItem(`${PROGRAMS_PREFIX}${this.storageId}`);
+      if (!raw) return 0;
+      this._lastSavedPrograms = raw;
+      const out = JSON.parse(raw);
+      if (!out || typeof out !== 'object') return 0;
+      let n = 0;
+      for (const [key, list] of Object.entries(out)) {
+        if (!/^-?\d+,-?\d+,-?\d+$/.test(key) || !Array.isArray(list)) continue;
+        const lines = list
+          .map((line) => String(line ?? '').trim())
+          .filter(Boolean)
+          .slice(0, MAX_PROGRAM_LINES);
+        if (!lines.length) continue;
+        this.programs.set(key, lines);
+        n++;
+      }
+      return n;
+    } catch { return 0; }
+  }
+
+  getProgram(x, y, z) {
+    const lines = this.programs.get(World.bkey(x, y, z));
+    return lines ? lines.slice() : null;
+  }
+
+  setProgram(x, y, z, lines) {
+    if (!Array.isArray(lines)) return false;
+    const clean = lines
+      .map((line) => String(line ?? '').trim())
+      .filter(Boolean)
+      .slice(0, MAX_PROGRAM_LINES);
+    const key = World.bkey(x, y, z);
+    if (!clean.length) this.programs.delete(key);
+    else this.programs.set(key, clean);
+    return true;
+  }
+
+  deleteProgram(x, y, z) {
+    return this.programs.delete(World.bkey(x, y, z));
   }
 
   // ---- Рельеф ----
@@ -137,7 +218,22 @@ export class World {
 
     // База 17 подобрана по замерам: при ней суша занимает ~72%, воды ~28%.
     let h = 17 + cont * 22 + hills * 14 + small + mountains * 38;
-    return Math.max(2, Math.min(HEIGHT - 6, Math.floor(h)));
+    h = Math.floor(h);
+    const landBiome = landBiomeAt(x, z, n);
+    // Высоты над уровнем воды меняем только у суши. Это сохраняет долю суши
+    // и равенство биомов: каждый из 8 наземных биомов остаётся ~12.5%.
+    if (h > WATER_LEVEL + 1) {
+      if (landBiome === 'mountains') {
+        // Горный пояс поднимаем заметно выше равнин; вершины уходят под снег.
+        h += 7 + Math.floor(ridge * 17);
+      } else if (landBiome === 'lava_sea') {
+        // Бассейн: дно ниже уровня лавы, редкие острова/отмели — выше.
+        const island = n.fbm2(x * 0.061 + 121, z * 0.061 - 317, 2, 2, 0.5);
+        h = LAVA_LEVEL - 4 + Math.round((island - 0.28) * 19);
+        h = Math.max(32, Math.min(LAVA_LEVEL + 8, h));
+      }
+    }
+    return Math.max(2, Math.min(HEIGHT - 6, h));
   }
 
   // Пещеры: система полостей + вертикальные ходы.
@@ -196,6 +292,13 @@ export class World {
     const idx = (y << 8) | (lz << 4) | lx;
     const oldId = c.blocks[idx];
     const oldMeta = c.meta[idx] & 7;
+    // Снос Компьютера удаляет его программу. Копия oldProgram уходит в
+    // onEdit, чтобы Undo/Redo строителя могли вернуть её вместе с блоком.
+    let oldProgram = null;
+    if (oldId === B.COMPUTER && id !== B.COMPUTER) {
+      oldProgram = this.getProgram(x, y, z);
+      if (oldProgram) this.programs.delete(World.bkey(x, y, z));
+    }
     c.blocks[idx] = id;
     if (id !== B.AIR) {
       if (y < c.minY) c.minY = y;
@@ -205,7 +308,7 @@ export class World {
     let m = this.edits.get(ckey);
     if (!m) { m = new Map(); this.edits.set(ckey, m); }
     m.set(World.bkey(lx, y, lz), id);
-    if (id !== B.WATER) c.clearWater(lx, y, lz);
+    if (id !== B.WATER && id !== B.LAVA) c.clearWater(lx, y, lz);
     // Метаданные переживают только смену самого блока: новая ступень/дверь
     // не должна наследовать поворот снесённого соседа.
     c.meta[idx] = 0;
@@ -224,7 +327,7 @@ export class World {
       }
     }
     if (typeof this.onEdit === 'function') {
-      this.onEdit({ x, y, z, oldId, oldMeta, newId: id, newMeta: 0 });
+      this.onEdit({ x, y, z, oldId, oldMeta, newId: id, newMeta: 0, oldProgram });
     }
     return true;
   }
@@ -268,7 +371,9 @@ export class World {
     return true;
   }
 
-  // ---- Состояние воды (уровень 1..8 и флаг источника) ----
+  // ---- Состояние жидкостей (уровень 1..8 и флаг источника) ----
+  // Массивы levels/sources общие для воды и лавы: в клетке может быть только
+  // одна жидкость, поэтому второй 32-КБ массив на чанк не нужен.
   setWater(x, y, z, level, source) {
     if (y < 0 || y >= HEIGHT) return;
     const cx = x >> 4, cz = z >> 4;
@@ -298,6 +403,18 @@ export class World {
     const c = this.chunks.get(World.chunkKey(cx, cz));
     if (!c || !c.sources) return false;
     return c.sources[(y << 8) | ((z & 15) << 4) | (x & 15)] === 1;
+  }
+
+  setLava(x, y, z, level, source) { this.setWater(x, y, z, level, source); }
+
+  lavaLevelAt(x, y, z) {
+    if (this.blockAt(x, y, z) !== B.LAVA) return 0;
+    return this.waterLevelAt(x, y, z);
+  }
+
+  isLavaSource(x, y, z) {
+    if (this.blockAt(x, y, z) !== B.LAVA) return false;
+    return this.isWaterSource(x, y, z);
   }
 
   // Полное удаление воды с записью правки (чтобы после перезагрузки блок остался воздухом)
@@ -376,7 +493,10 @@ export class World {
     const ox = c.cx * CHUNK, oz = c.cz * CHUNK;
     c.biome = new Uint8Array(CHUNK * CHUNK);
     c.heights = new Int16Array(CHUNK * CHUNK);
-    const BIOME_IDS = { beach: 0, plains: 1, forest: 2, desert: 3, snow: 4, mountains: 5, ice_caves: 6, jungle: 7, volcanic: 8 };
+    const BIOME_IDS = {
+      beach: 0, plains: 1, forest: 2, desert: 3, snow: 4, mountains: 5,
+      ice_caves: 6, jungle: 7, volcanic: 8, lava_sea: 9,
+    };
 
     for (let lz = 0; lz < CHUNK; lz++) {
       for (let lx = 0; lx < CHUNK; lx++) {
@@ -396,6 +516,13 @@ export class World {
             else if (biome === 'beach') id = B.SAND; // пляж всегда песчаный, и под водой тоже
             else if (biome === 'snow') id = B.SNOW;
             else if (biome === 'mountains') id = h > 70 ? B.SNOW : (h > 60 ? B.STONE : B.GRASS);
+            else if (biome === 'lava_sea') {
+              // Дно и острова: базальт с пеплом; у кромки лавы — обсидиановые
+              // отмели, как застывшая корка на берегу.
+              const vr = this.noise.hash2(wx * 13 + 5, wz * 19 + 7);
+              id = vr < 0.22 ? B.ASH
+                : ((h <= LAVA_LEVEL + 1 && vr > 0.60) ? B.OBSIDIAN : B.BASALT);
+            }
             else if (biome === 'volcanic') {
               // Базальтовая равнина с пепельными пятнами и редкими выходами магмы.
               const vr = this.noise.hash2(wx * 13 + 5, wz * 19 + 7);
@@ -404,7 +531,7 @@ export class World {
             else id = B.GRASS;
           } else if (y > h - 3) {
             id = (biome === 'desert' || biome === 'beach') ? B.SAND
-              : biome === 'volcanic' ? B.BASALT : B.DIRT;
+              : (biome === 'volcanic' || biome === 'lava_sea') ? B.BASALT : B.DIRT;
           } else if (y > h - 6 && this.noise.value3(wx * 0.1, y * 0.1, wz * 0.1) > 0.82) {
             id = B.GRAVEL;
           }
@@ -435,14 +562,24 @@ export class World {
           c.setLocal(lx, y, lz, B.WATER);
           c.setLevel(lx, y, lz, 8, true);
         }
+        // Лавовое море: всё ниже LAVA_LEVEL — источник лавы. Лава не
+        // растекается сама при генерации, но остаётся полноценной жидкостью
+        // для симуляции после изменения соседних блоков.
+        if (biome === 'lava_sea' && h < LAVA_LEVEL) {
+          for (let y = h + 1; y <= LAVA_LEVEL; y++) {
+            c.setLocal(lx, y, lz, B.LAVA);
+            c.setLevel(lx, y, lz, 8, true);
+          }
+          if (LAVA_LEVEL > c.maxY) c.maxY = LAVA_LEVEL;
+        }
 
         // Глина на дне мелких водоёмов
-        if (h < WATER_LEVEL && h > WATER_LEVEL - 4 && this.noise.hash2(wx * 5 + 1, wz * 7 + 3) < 0.35) {
+        if (biome !== 'lava_sea' && h < WATER_LEVEL && h > WATER_LEVEL - 4 && this.noise.hash2(wx * 5 + 1, wz * 7 + 3) < 0.35) {
           c.setLocal(lx, h, lz, B.CLAY);
         }
 
         // Растительность
-        if (h > WATER_LEVEL && !this.isCave(wx, h, wz, h)) {
+        if (h > WATER_LEVEL && biome !== 'lava_sea' && !this.isCave(wx, h, wz, h)) {
           const r = this.noise.hash2(wx * 17 + 3, wz * 23 + 9);
           if (biome === 'plains' || biome === 'forest') {
             const density = biome === 'forest' ? 0.58 : 0.26;
@@ -465,6 +602,33 @@ export class World {
               for (let k = 1; k <= bh; k++) c.setLocal(lx, h + k, lz, B.BAMBOO);
             }
           }
+        }
+      }
+    }
+
+    // Лавовые реки в Вулканических равнинах. Русло вырезается на один блок
+    // ниже поверхности; берега заменяются базальтом/пеплом. Карта рек
+    // глобальная и детерминированная, поэтому русло цельно на границах чанков.
+    const riverCells = lavaRiverCellsForChunk(this.noise, ox, oz, this._riverCache);
+    if (riverCells.size) {
+      for (const [key, kind] of riverCells) {
+        const sp = key.indexOf(',');
+        const lx = +key.slice(0, sp), lz = +key.slice(sp + 1);
+        const bi = lz * CHUNK + lx;
+        if (c.biome[bi] !== BIOME_IDS.volcanic) continue;
+        const h = c.heights[bi];
+        const wx = ox + lx, wz = oz + lz;
+        if (kind === 'lava') {
+          if (h <= 2 || h >= HEIGHT) continue;
+          c.setLocal(lx, h, lz, B.AIR);
+          c.setLocal(lx, h - 1, lz, B.LAVA);
+          c.setLevel(lx, h - 1, lz, 8, true);
+          if (h - 1 < c.minY) c.minY = h - 1;
+        } else {
+          const cur = c.getLocal(lx, h, lz);
+          if (cur === B.AIR || cur === B.LAVA) continue;
+          const r = this.noise.hash2(wx * 7 + 3, wz * 11 + 5);
+          c.setLocal(lx, h, lz, r < 0.52 ? B.ASH : B.BASALT);
         }
       }
     }
@@ -514,6 +678,13 @@ export class World {
         if (h <= WATER_LEVEL + 1) continue;
         if (this.isCave(wx, h, wz, h)) continue;
         const biome = biomeAt(wx, wz, this.noise, h, WATER_LEVEL);
+        if (biome === 'lava_sea') continue;
+        if (lx >= 0 && lx < CHUNK && lz >= 0 && lz < CHUNK) {
+          const surf = c.getLocal(lx, h, lz);
+          // Русло реки/лава: ствол не должен вырастать из потока или висеть
+          // над вырезанной клеткой.
+          if (surf === B.AIR || surf === B.LAVA) continue;
+        }
         // Джунгли: выше и гуще обычных дубов. Вулканические равнины —
         // редкие обугленные стволы без листвы. Снег и пустошь — как прежде.
         const threshold = biome === 'jungle' ? 0.94
@@ -712,7 +883,7 @@ export class World {
     const cur = c.getLocal(lx, y, lz);
     if (cur === B.AIR || cur === B.LEAVES || cur === B.JUNGLE_LEAVES || cur === B.TALL_GRASS
         || cur === B.FERN || cur === B.BAMBOO || cur === B.FLOWER_RED || cur === B.FLOWER_YELLOW
-        || cur === B.WATER) {
+        || cur === B.WATER || cur === B.LAVA) {
       c.setLocal(lx, y, lz, id);
       if (mv) c.meta[c.index(lx, y, lz)] = mv & 7;
     }

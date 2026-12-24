@@ -78,7 +78,22 @@ export function createMaterials(atlasTexture) {
     alphaTest: 0.05,
   });
 
-  return { opaque, transparent, plants, glass, water };
+  // Лава — отдельный материал на том же волновом шейдере, но с медленной
+  // рябью, оранжевой подкраской и собственным свечением. depthWrite:false,
+  // как у воды, чтобы меши соседних чанков не перекрывали друг друга.
+  const lava = new THREE.MeshLambertMaterial({
+    map: atlasTexture,
+    vertexColors: true,
+    transparent: true,
+    opacity: 0.93,
+    depthWrite: false,
+    side: THREE.FrontSide,
+    alphaTest: 0.05,
+    emissive: new THREE.Color(0xff4a10),
+    emissiveIntensity: 0.42,
+  });
+
+  return { opaque, transparent, plants, glass, water, lava };
 }
 
 // Небо: градиент + солнце + процедурные облака.

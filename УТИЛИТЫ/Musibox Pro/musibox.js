@@ -15,6 +15,7 @@ const TAU = Math.PI * 2;
 const DEFAULT_VOL = 0.7;
 const DEFAULT_CUTOFF = 20000;
 const PREVIEW_SECONDS = 4;
+const REVERB_LEVELS = [0, 0.2, 0.4];
 
 /* ═══════════════════ ЛОКАЛЬНЫЙ PRNG ═══════════════════ */
 function makePrng(seed) {
@@ -729,7 +730,7 @@ function useAudioManager() {
   const masterRef = useRef(null);
   const reverbRef = useRef(null);
   const reverbWetRef = useRef(null);
-  const reverbOnRef = useRef(true);
+  const reverbLevelRef = useRef(2);
   const masterVolRef = useRef(0.7);
   const loopStartRef = useRef(0);
   const lastLoopIdxRef = useRef(-1);
@@ -756,7 +757,7 @@ function useAudioManager() {
   const [mutedTracks, setMutedTracks] = useState(new Set());
   const [soloedTracks, setSoloedTracks] = useState(new Set());
   const [masterVol, setMasterVol] = useState(0.7);
-  const [reverbOn, setReverbOn] = useState(true);
+  const [reverbLevel, setReverbLevel] = useState(2);
 
   useEffect(function() { activeTracksRef.current = activeTracks; }, [activeTracks]);
   useEffect(function() { previewTracksRef.current = previewTracks; }, [previewTracks]);
@@ -766,7 +767,7 @@ function useAudioManager() {
   useEffect(function() { mutedRef.current = mutedTracks; }, [mutedTracks]);
   useEffect(function() { soloedRef.current = soloedTracks; }, [soloedTracks]);
   useEffect(function() { masterVolRef.current = masterVol; }, [masterVol]);
-  useEffect(function() { reverbOnRef.current = reverbOn; }, [reverbOn]);
+  useEffect(function() { reverbLevelRef.current = reverbLevel; }, [reverbLevel]);
 
   // Загрузка из БД
   useEffect(function() {
@@ -785,8 +786,12 @@ function useAudioManager() {
       if (lp && typeof lp === 'object') setLoopPatterns(lp);
       const mv = await idbGet('masterVol');
       if (typeof mv === 'number') { setMasterVol(mv); masterVolRef.current = mv; }
-      const rv = await idbGet('reverbOn');
-      if (typeof rv === 'boolean') setReverbOn(rv);
+      const rl = await idbGet('reverbLevel');
+      if (typeof rl === 'number' && rl >= 0 && rl <= 2) setReverbLevel(rl);
+      else {
+        const rv = await idbGet('reverbOn');
+        if (typeof rv === 'boolean') setReverbLevel(rv ? 2 : 0);
+      }
     })();
   }, []);
 
@@ -814,9 +819,9 @@ function useAudioManager() {
     return function() { clearTimeout(t); };
   }, [masterVol]);
   useEffect(function() {
-    const t = setTimeout(function() { idbSet('reverbOn', reverbOn); }, 300);
+    const t = setTimeout(function() { idbSet('reverbLevel', reverbLevel); }, 300);
     return function() { clearTimeout(t); };
-  }, [reverbOn]);
+  }, [reverbLevel]);
 
   const initAudio = useCallback(async function() {
     if (ctxRef.current) {
@@ -856,7 +861,7 @@ function useAudioManager() {
     const reverb = ctx.createConvolver();
     reverb.buffer = makeReverbIR(ctx, 2.2, 2.2);
     const reverbWet = ctx.createGain();
-    reverbWet.gain.value = reverbOnRef.current ? 0.4 : 0;
+    reverbWet.gain.value = REVERB_LEVELS[reverbLevelRef.current];
     const reverbPre = ctx.createBiquadFilter();
     reverbPre.type = 'highpass';
     reverbPre.frequency.value = 150;
@@ -886,8 +891,8 @@ function useAudioManager() {
   }, [masterVol]);
   useEffect(function() {
     if (!reverbWetRef.current || !ctxRef.current) return;
-    reverbWetRef.current.gain.setTargetAtTime(reverbOn ? 0.4 : 0, ctxRef.current.currentTime, 0.1);
-  }, [reverbOn]);
+    reverbWetRef.current.gain.setTargetAtTime(REVERB_LEVELS[reverbLevel], ctxRef.current.currentTime, 0.1);
+  }, [reverbLevel]);
 
   const getBuffer = useCallback(function(key) {
     if (buffersRef.current[key]) return buffersRef.current[key];
@@ -943,7 +948,8 @@ function useAudioManager() {
     }
   }, [getBuffer]);
 
-  const stopSource = useCallback(function(key) {
+  const stopSource = useCallback(function(key, fadeSec) {
+    fadeSec = (typeof fadeSec === 'number' && fadeSec > 0) ? fadeSec : 0.035;
     if (previewTimersRef.current[key]) {
       clearTimeout(previewTimersRef.current[key]);
       delete previewTimersRef.current[key];
@@ -955,14 +961,15 @@ function useAudioManager() {
         const now = ctxRef.current.currentTime;
         g.gain.cancelScheduledValues(now);
         g.gain.setValueAtTime(g.gain.value, now);
-        g.gain.linearRampToValueAtTime(0, now + 0.035);
+        g.gain.linearRampToValueAtTime(0, now + fadeSec);
         const s = src;
         const gg = g;
+        const killDelay = Math.floor(fadeSec * 1000) + 40;
         setTimeout(function() {
           try { s.stop(); } catch (e) {}
           try { s.disconnect(); } catch (e) {}
           try { gg.disconnect(); } catch (e) {}
-        }, 50);
+        }, killDelay);
       } catch (e) {}
     }
     delete sourcesRef.current[key];
@@ -1079,7 +1086,7 @@ function useAudioManager() {
         }, delay);
         attachSource(key, whenTime);
       } else if (!want && existing) {
-        stopSource(key);
+        stopSource(key, 0.45);
       }
     });
   }, [activeTracks, previewTracks, isPlaying, attachSource, stopSource]);
@@ -1231,26 +1238,34 @@ function useAudioManager() {
     };
   }, []);
 
-  /* loadSnapshot — заменяет, а не мержит */
+  /* loadSnapshot — заменяет, а не мержит.
+     Если транспорт играет — НЕ перезапускаем его: меняем только состояние,
+     а эффект синхронизации плавно вводит новые треки на границе лупа
+     и выводит ушедшие fade-out'ом. */
   const loadSnapshot = useCallback(async function(snap) {
-    stop();
     if (!snap) return;
     const at = snap.activeTracks || {};
-    setActiveTracks(at);
-    activeTracksRef.current = at;
     const lp = snap.loopPatterns || {};
-    setLoopPatterns(lp);
-    loopPatternsRef.current = lp;
     const v = {};
     Object.keys(TRACKS).forEach(function(k) {
       v[k] = (snap.volumes && typeof snap.volumes[k] === 'number') ? snap.volumes[k] : DEFAULT_VOL;
     });
+    setActiveTracks(at);
+    activeTracksRef.current = at;
+    setLoopPatterns(lp);
+    loopPatternsRef.current = lp;
     setVolumes(v);
     volumesRef.current = v;
     setPreviewTracks({});
     previewTracksRef.current = {};
-    await start();
-  }, [stop, start]);
+    Object.keys(previewTimersRef.current).forEach(function(k) {
+      clearTimeout(previewTimersRef.current[k]);
+      delete previewTimersRef.current[k];
+    });
+    if (!isPlaying || !ctxRef.current) {
+      await start();
+    }
+  }, [start, isPlaying]);
 
   const exportMix = useCallback(function() {
     return {
@@ -1260,7 +1275,8 @@ function useAudioManager() {
       volumes: Object.assign({}, volumesRef.current),
       favorites: [...favorites],
       masterVol: masterVolRef.current,
-      reverbOn: reverbOnRef.current
+      reverbOn: reverbLevelRef.current > 0,
+      reverbLevel: reverbLevelRef.current
     };
   }, [favorites]);
 
@@ -1300,12 +1316,14 @@ function useAudioManager() {
       setFavorites(new Set(data.favorites.filter(function(k) { return !!TRACKS[k]; })));
     }
     if (typeof data.masterVol === 'number') { setMasterVol(data.masterVol); masterVolRef.current = data.masterVol; }
-    if (typeof data.reverbOn === 'boolean') setReverbOn(data.reverbOn);
+    if (typeof data.reverbLevel === 'number' && data.reverbLevel >= 0 && data.reverbLevel <= 2) setReverbLevel(data.reverbLevel);
+    else if (typeof data.reverbOn === 'boolean') setReverbLevel(data.reverbOn ? 2 : 0);
     await start();
   }, [stop, start]);
 
-  /* renderMixToWav — с чанками, чтобы не фризить UI */
-  const renderMixToWav = useCallback(async function(durationSeconds) {
+  /* renderMixBuffer — с чанками, чтобы не фризить UI.
+     Возвращает AudioBuffer; кодирование — отдельными энкодерами. */
+  const renderMixBuffer = useCallback(async function(durationSeconds) {
     const active = activeTracksRef.current;
     const preview = previewTracksRef.current;
     const keys = Object.keys(TRACKS).filter(function(k) { return active[k] || preview[k]; });
@@ -1360,8 +1378,13 @@ function useAudioManager() {
     }
 
     const rendered = await offline.startRendering();
-    return encodeWav(rendered);
+    return rendered;
   }, []);
+
+  const renderMixToWav = useCallback(async function(durationSeconds) {
+    const rendered = await renderMixBuffer(durationSeconds);
+    return encodeWav(rendered);
+  }, [renderMixBuffer]);
 
   /* setMasterVol с синхронизацией ref */
   const setMasterVolSafe = useCallback((v) => {
@@ -1369,15 +1392,20 @@ function useAudioManager() {
     setMasterVol(v);
   }, []);
 
+  /* cycleReverb — OFF → LOW → FULL → OFF... */
+  const cycleReverb = useCallback(function() {
+    setReverbLevel(function(prev) { return (prev + 1) % REVERB_LEVELS.length; });
+  }, []);
+
   return {
     isPlaying, currentBar, activeTracks, previewTracks, pendingTracks, pendingProgress,
     loopPatterns, volumes, cutoffs, favorites, mutedTracks, soloedTracks,
-    masterVol, reverbOn,
+    masterVol, reverbLevel,
     start, stop, cycleTrack, changeVolume, changeCutoff,
     toggleFav, toggleMute, toggleSolo, toggleLoopDot,
-    setMasterVol: setMasterVolSafe, setReverbOn, resetAll,
+    setMasterVol: setMasterVolSafe, setReverbLevel, cycleReverb, resetAll,
     snapshot, loadSnapshot, exportMix, importMix,
-    renderMixToWav
+    renderMixToWav, renderMixBuffer
   };
 }
 
@@ -1423,6 +1451,107 @@ function encodeWav(audioBuffer) {
     }
   }
   return new Blob([buffer], { type: 'audio/wav' });
+}
+
+
+/* ═══════════════════ MP3 ENCODE (lamejs) ═══════════════════ */
+function encodeMp3(audioBuffer, kbps) {
+  kbps = kbps || 192;
+  if (!window.lamejs) throw new Error('MP3-кодек не загружен — проверь интернет и перезагрузи страницу');
+  const sr = audioBuffer.sampleRate;
+  if (sr !== 44100 && sr !== 48000) throw new Error('lamejs кодирует только 44100/48000 Гц');
+  const left = audioBuffer.getChannelData(0);
+  const right = audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : left;
+  const n = audioBuffer.length;
+  const l16 = new Int16Array(n);
+  const r16 = new Int16Array(n);
+  for (let i = 0; i < n; i++) {
+    let l = Math.round(left[i] * 32767);
+    let r = Math.round(right[i] * 32767);
+    l = l > 32767 ? 32767 : (l < -32768 ? -32768 : l);
+    r = r > 32767 ? 32767 : (r < -32768 ? -32768 : r);
+    l16[i] = l;
+    r16[i] = r;
+  }
+  const enc = new window.lamejs.Mp3Encoder(2, sr, kbps);
+  const chunks = [];
+  const block = 1152;
+  for (let i = 0; i < n; i += block) {
+    const buf = enc.encodeBuffer(l16.subarray(i, i + block), r16.subarray(i, i + block));
+    if (buf.length > 0) chunks.push(new Int8Array(buf));
+  }
+  const tail = enc.flush();
+  if (tail.length > 0) chunks.push(new Int8Array(tail));
+  return new Blob(chunks, { type: 'audio/mpeg' });
+}
+
+/* ═══ MUSIBOXMIX v1 — собственный SQL-подобный формат ═══
+   Понимает только Musibox Pro. Парсер написан на JS,
+   потому что в браузере нет ни движка SQL, ни Rust/Go — но дух SQL сохранён.
+   Пример:
+     MUSIBOXMIX v1;
+     SET master = 0.70;
+     SET reverb = 2;
+     INSERT INTO mix (track, vol, cutoff, pattern)
+     VALUES (kick, 0.70, 20000, 1111);
+     VALUES (bass, 0.60, 20000, 1010);
+*/
+function buildMusiboxMix(mix) {
+  const lvl = (typeof mix.reverbLevel === 'number') ? mix.reverbLevel : (mix.reverbOn ? 2 : 0);
+  const lines = [
+    'MUSIBOXMIX v1;',
+    '-- Musibox Pro mix export',
+    '-- Читает только Musibox. Руками лучше не трогать.',
+    'SET bpm = 120;',
+    'SET master = ' + (typeof mix.masterVol === 'number' ? mix.masterVol : 0.7).toFixed(2) + ';',
+    'SET reverb = ' + lvl + ';',
+    '',
+    'INSERT INTO mix (track, vol, cutoff, pattern)'
+  ];
+  const ids = Object.keys(TRACKS).filter(function(k) { return mix.activeTracks && mix.activeTracks[k]; });
+  ids.forEach(function(k) {
+    const vol = (mix.volumes && typeof mix.volumes[k] === 'number') ? mix.volumes[k] : DEFAULT_VOL;
+    const pat = (mix.loopPatterns && Array.isArray(mix.loopPatterns[k])) ? mix.loopPatterns[k] : [true, true, true, true];
+    lines.push('VALUES (' + k + ', ' + vol.toFixed(2) + ', ' + DEFAULT_CUTOFF + ', ' + pat.map(function(p) { return p ? '1' : '0'; }).join('') + ');');
+  });
+  if (ids.length === 0) lines.push('-- (пустой микс)');
+  return lines.join('\n');
+}
+
+function parseMusiboxMix(text) {
+  const mix = { activeTracks: {}, loopPatterns: {}, volumes: {}, masterVol: undefined, reverbLevel: undefined };
+  const lines = String(text).split(/\r?\n/);
+  let sawHeader = false;
+  for (let li = 0; li < lines.length; li++) {
+    const line = lines[li].trim();
+    if (!line || line.indexOf('--') === 0) continue;
+    let m = line.match(/^MUSIBOXMIX\s+v(\d+)\s*;?$/i);
+    if (m) {
+      if (m[1] !== '1') throw new Error('Версия формата v' + m[1] + ' не поддерживается');
+      sawHeader = true;
+      continue;
+    }
+    m = line.match(/^SET\s+(\w+)\s*=\s*([-\d.]+)\s*;?$/i);
+    if (m) {
+      const val = parseFloat(m[2]);
+      if (m[1].toLowerCase() === 'master') mix.masterVol = val;
+      else if (m[1].toLowerCase() === 'reverb') mix.reverbLevel = Math.max(0, Math.min(2, Math.round(val)));
+      continue;
+    }
+    if (/^INSERT\s+INTO/i.test(line)) continue;
+    m = line.match(/^VALUES\s*\(\s*([A-Za-z0-9_]+)\s*,\s*([-\d.]+)\s*,\s*(\d+)\s*,\s*([01]{4})\s*\)\s*;?$/i);
+    if (m) {
+      const key = m[1].toLowerCase();
+      if (!TRACKS[key]) continue;
+      mix.activeTracks[key] = true;
+      mix.volumes[key] = parseFloat(m[2]);
+      mix.loopPatterns[key] = m[4].split('').map(function(c) { return c === '1'; });
+      continue;
+    }
+    throw new Error('Строка ' + (li + 1) + ': непонятный синтаксис — ' + line.slice(0, 40));
+  }
+  if (!sawHeader) throw new Error('Это не MUSIBOXMIX-файл (нет заголовка MUSIBOXMIX v1)');
+  return mix;
 }
 
 /* ═══════════════════ КОМПОНЕНТЫ ═══════════════════ */
@@ -1612,70 +1741,139 @@ function SequencerBar(props) {
   </div>`;
 }
 
-function RecordPopup(props) {
+const EXPORT_FORMATS = [
+  { id: 'wav',     icon: '\u{1F50A}', name: 'WAV',        ext: '.wav',     desc: 'Несжатый звук \u00B7 44.1 \u043A\u0413\u0446 \u00B7 \u043C\u0430\u043A\u0441\u0438\u043C\u0430\u043B\u044C\u043D\u043E\u0435 \u043A\u0430\u0447\u0435\u0441\u0442\u0432\u043E' },
+  { id: 'mp3',     icon: '\u{1F3B5}', name: 'MP3',        ext: '.mp3',     desc: '\u0421\u0436\u0430\u0442\u0438\u0435 192 \u043A\u0431\u0438\u0442/\u0441 \u00B7 \u043A\u043E\u043C\u043F\u0430\u043A\u0442\u043D\u044B\u0439 \u0444\u0430\u0439\u043B' },
+  { id: 'json',    icon: '\u{1F4CB}', name: 'JSON',       ext: '.json',    desc: '\u0412\u0441\u0435 \u043F\u0430\u0440\u0430\u043C\u0435\u0442\u0440\u044B \u043C\u0438\u043A\u0441\u0430 \u00B7 \u0434\u043B\u044F \u0431\u044D\u043A\u0430\u043F\u0430' },
+  { id: 'musibox', icon: '\u{1F4E6}', name: 'MUSIBOXMIX', ext: '.musibox', desc: '\u0421\u0432\u043E\u0439 SQL-\u043F\u043E\u0434\u043E\u0431\u043D\u044B\u0439 \u0444\u043E\u0440\u043C\u0430\u0442 \u00B7 \u043F\u043E\u0439\u043C\u0451\u0442 \u0442\u043E\u043B\u044C\u043A\u043E Musibox' }
+];
+
+function ExportPopup(props) {
   const [duration, setDuration] = useState(LOOP_SECONDS * 2);
-  const [status, setStatus] = useState('');
-  const [progress, setProgress] = useState(0);
-  const [blob, setBlob] = useState(null);
-  const [blobUrl, setBlobUrl] = useState(null);
-  const [rendering, setRendering] = useState(false);
+  const [items, setItems] = useState({});
+  const [importMsg, setImportMsg] = useState('');
+  const bufferRef = useRef(null);
+  const fileRef = useRef(null);
 
   useEffect(function() {
-    return function() { if (blobUrl) URL.revokeObjectURL(blobUrl); };
-  }, [blobUrl]);
+    const itemsSnapshot = items;
+    return function() {
+      Object.keys(itemsSnapshot).forEach(function(k) {
+        const it = itemsSnapshot[k];
+        if (it && it.url) URL.revokeObjectURL(it.url);
+      });
+    };
+  }, []);
 
-  const handleRender = async function() {
-    setRendering(true);
-    setStatus('⏳ Рендеринг...');
-    setProgress(0);
-    let p = 0;
-    const iv = setInterval(function() { p = Math.min(0.9, p + 0.1); setProgress(p); }, 100);
-
-    try {
-      const wavBlob = await props.onRender(duration);
-      clearInterval(iv);
-      setProgress(1);
-      setStatus('✅ Готово! ' + Math.round(wavBlob.size / 1024) + ' КБ');
-      setBlob(wavBlob);
-      if (blobUrl) URL.revokeObjectURL(blobUrl);
-      setBlobUrl(URL.createObjectURL(wavBlob));
-    } catch (e) {
-      clearInterval(iv);
-      setStatus('❌ ' + e.message);
-    }
-    setRendering(false);
+  const patch = function(id, p) {
+    setItems(function(prev) {
+      const n = Object.assign({}, prev);
+      n[id] = Object.assign({}, n[id], p);
+      return n;
+    });
   };
 
-  const handleDownload = function() {
-    if (!blobUrl) return;
+  const handleDownload = function(fmt) {
+    const st = items[fmt.id];
+    if (!st || !st.url) return;
     const a = document.createElement('a');
-    a.href = blobUrl;
-    a.download = 'musibox-' + Date.now() + '.wav';
+    a.href = st.url;
+    a.download = 'musibox-mix' + fmt.ext;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
   };
 
-  return html`<div class="record-popup" onClick=${function(e) { if (e.target.classList.contains('record-popup')) props.onClose(); }}>
-    <div class="record-popup__inner">
-      <h2 class="record-popup__title">🎙️ Экспорт в WAV</h2>
+  const handleCard = async function(fmt) {
+    const st = items[fmt.id] || {};
+    if (st.status === 'rendering') return;
+    if (st.url) { handleDownload(fmt); return; }
+    patch(fmt.id, { status: 'rendering', progress: 0, error: '' });
+    try {
+      let blob;
+      if (fmt.id === 'wav' || fmt.id === 'mp3') {
+        let p = 0;
+        const iv = setInterval(function() {
+          p = Math.min(0.92, p + 0.08);
+          patch(fmt.id, { progress: p });
+        }, 120);
+        let buf;
+        try {
+          if (!bufferRef.current) bufferRef.current = await props.onRenderBuffer(duration);
+          buf = bufferRef.current;
+        } finally {
+          clearInterval(iv);
+        }
+        blob = (fmt.id === 'wav') ? encodeWav(buf) : encodeMp3(buf, 192);
+      } else if (fmt.id === 'json') {
+        blob = new Blob([JSON.stringify(props.exportMix(), null, 2)], { type: 'application/json' });
+      } else {
+        blob = new Blob([buildMusiboxMix(props.exportMix())], { type: 'text/plain;charset=utf-8' });
+      }
+      patch(fmt.id, { status: 'done', progress: 1, size: blob.size, url: URL.createObjectURL(blob) });
+    } catch (e) {
+      patch(fmt.id, { status: 'error', error: e.message || String(e) });
+    }
+  };
+
+  const handleImportFile = async function(e) {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const mix = /\.json$/i.test(file.name) ? JSON.parse(text) : parseMusiboxMix(text);
+      await props.onImport(mix);
+      props.onClose();
+    } catch (err) {
+      setImportMsg('\u274C ' + (err.message || '\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0438\u043C\u043F\u043E\u0440\u0442\u0438\u0440\u043E\u0432\u0430\u0442\u044C'));
+    }
+  };
+
+  const busy = Object.keys(items).some(function(k) { return items[k] && items[k].status === 'rendering'; });
+
+  return html`<div class="export-popup" onClick=${function(e) { if (e.target.classList.contains('export-popup')) props.onClose(); }}>
+    <div class="export-popup__inner">
+      <h2 class="export-popup__title">\u{1F4E6} \u042D\u043A\u0441\u043F\u043E\u0440\u0442 \u043C\u0438\u043A\u0441\u0430</h2>
       <div class="record-popup__opts">
-        ${[LOOP_SECONDS, LOOP_SECONDS*2, LOOP_SECONDS*4].map(function(sec) {
+        ${[LOOP_SECONDS, LOOP_SECONDS * 2, LOOP_SECONDS * 4].map(function(sec) {
           return html`<button key=${sec}
             class=${'record-popup__opt' + (duration === sec ? ' active' : '')}
-            onClick=${function() { setDuration(sec); }} disabled=${rendering}>
-            ${sec} сек
+            onClick=${function() { setDuration(sec); bufferRef.current = null; }} disabled=${busy}>
+            ${sec} \u0441\u0435\u043A
           </button>`;
         })}
       </div>
-      <div class="record-popup__progress">
-        <div class="record-popup__progress-fill" style=${{ width: (progress*100) + '%' }}></div>
+      <div class="export-grid">
+        ${EXPORT_FORMATS.map(function(fmt) {
+          const st = items[fmt.id] || {};
+          const status = st.status || 'idle';
+          const cls = 'export-card'
+            + (status === 'rendering' ? ' export-card--rendering' : '')
+            + (status === 'done' ? ' export-card--done' : '')
+            + (status === 'error' ? ' export-card--error' : '');
+          const statusText = status === 'rendering' ? '\u23F3 \u0420\u0435\u043D\u0434\u0435\u0440\u0438\u043D\u0433...'
+            : status === 'done' ? '\u2705 ' + Math.round((st.size || 0) / 1024) + ' \u041A\u0411 \u00B7 \u043D\u0430\u0436\u043C\u0438, \u0447\u0442\u043E\u0431\u044B \u0441\u043A\u0430\u0447\u0430\u0442\u044C'
+            : status === 'error' ? '\u274C ' + (st.error || '\u041E\u0448\u0438\u0431\u043A\u0430')
+            : '\u041D\u0430\u0436\u043C\u0438, \u0447\u0442\u043E\u0431\u044B \u043F\u043E\u0434\u0433\u043E\u0442\u043E\u0432\u0438\u0442\u044C';
+          return html`<button key=${fmt.id} class=${cls} onClick=${function() { handleCard(fmt); }}>
+            <span class="export-card__icon">${fmt.icon}</span>
+            <span class="export-card__name">${fmt.name} <span>${fmt.ext}</span></span>
+            <span class="export-card__desc">${fmt.desc}</span>
+            <span class="export-card__status">${statusText}</span>
+            ${status === 'rendering' && html`<span class="export-card__progress"><i style=${{ width: ((st.progress || 0) * 100) + '%' }}></i></span>`}
+          </button>`;
+        })}
       </div>
-      <div class="record-popup__status">${status}</div>
+      <div class="export-import">
+        <button class="export-import__btn" onClick=${function() { if (fileRef.current) fileRef.current.click(); }}>
+          \u{1F4E5} \u0418\u043C\u043F\u043E\u0440\u0442 \u043C\u0438\u043A\u0441\u0430 (.musibox / .json)
+        </button>
+        <input ref=${fileRef} type="file" accept=".musibox,.json" style=${{ display: 'none' }} onChange=${handleImportFile} />
+        <div class="export-import__msg">${importMsg}</div>
+      </div>
       <div class="record-popup__actions">
-        <button class="btn btn--ghost" onClick=${props.onClose}>Закрыть</button>
-        ${!blob ? html`<button class="btn" onClick=${handleRender} disabled=${rendering}>⏺ Рендер</button>`
-                : html`<button class="btn" onClick=${handleDownload}>💾 Скачать WAV</button>`}
+        <button class="btn btn--ghost" onClick=${props.onClose}>\u0417\u0430\u043A\u0440\u044B\u0442\u044C</button>
       </div>
     </div>
   </div>`;
@@ -1697,7 +1895,8 @@ function SharePopup(props) {
         }, {}),
         v: mix.volumes,
         m: mix.masterVol,
-        r: mix.reverbOn ? 1 : 0
+        r: mix.reverbOn ? 1 : 0,
+        rl: mix.reverbLevel
       };
       const json = JSON.stringify(compact);
       const encoded = btoa(unescape(encodeURIComponent(json)));
@@ -1760,6 +1959,7 @@ function GuidePopup(props) {
         <div class="guide__item"><b>Клик</b> — загрузить сцену (мгновенный переход).</div>
         <div class="guide__item"><b>Долгий тап / правый клик</b> — сохранить текущий микс в сцену.</div>
         <div class="guide__item">Зелёная точка на кнопке = сцена не пуста.</div>
+        <div class="guide__item"><b>🔀 Авто</b> — автоматически переключает непустые сцены каждый луп (8 сек), переход ровно на границе такта.</div>
       </div>
 
       <div class="guide__section">
@@ -1772,7 +1972,7 @@ function GuidePopup(props) {
 
       <div class="guide__section">
         <h3>Запись и шаринг</h3>
-        <div class="guide__item"><b>🎙️ Запись</b> — рендерит текущий микс в WAV. Выбери длительность (8/16/32 сек), нажми «Рендер».</div>
+        <div class="guide__item"><b>📦 Экспорт</b> — четыре формата: WAV, MP3 (192 кбит/с), JSON (бэкап параметров) и MUSIBOXMIX — собственный SQL-подобный текстовый формат, который понимает только Musibox. Там же можно импортировать .musix / .json обратно.</div>
         <div class="guide__item"><b>🔗 Share</b> — кодирует микс в URL (компактный формат). Скинь ссылку другу.</div>
         <div class="guide__item">Всё сохраняется в браузере (IndexedDB).</div>
       </div>
@@ -1781,7 +1981,7 @@ function GuidePopup(props) {
         <h3>Советы для красивого микса</h3>
         <div class="guide__item">Не включай больше 6-8 треков одновременно — каша.</div>
         <div class="guide__item">Ритм-секция: KICK + SNARE + HIHAT — это база.</div>
-        <div class="guide__item">Reverb = пространство. Если микс «грязный» — выключи.</div>
+        <div class="guide__item">Reverb = пространство. Три режима: OFF / LOW / FULL. Если микс «грязный» — убавь.</div>
         <div class="guide__item">Master 70% — оптимально.</div>
         <div class="guide__item">Фонк-основа: 808 + SCREW + kick + hihat.</div>
         <div class="guide__item">Романтика: HARP + VIOLIN + CHOIR.</div>
@@ -1795,15 +1995,17 @@ function App() {
   const audio = useAudioManager();
   const [showGuide, setShowGuide] = useState(false);
   const [showShare, setShowShare] = useState(false);
-  const [showRecord, setShowRecord] = useState(false);
+  const [showExport, setShowExport] = useState(false);
   const [settingsId, setSettingsId] = useState(null);
   const [settingsPos, setSettingsPos] = useState({ x: 0, y: 0 });
   const [scenes, setScenes] = useState([null, null, null, null]);
   const [activeScene, setActiveScene] = useState(0);
+  const [autoScene, setAutoScene] = useState(false);
   const [toast, setToast] = useState(null);
   const [toastError, setToastError] = useState(false);
   const toastTimer = useRef(null);
   const sceneLongPress = useRef({});
+  const lastBarRef = useRef(-1);
 
   const showToast = useCallback(function(text, isError) {
     setToast(text);
@@ -1825,7 +2027,7 @@ function App() {
           loopPatterns: {},
           volumes: data.v || {},
           masterVol: data.m,
-          reverbOn: data.r === 1
+          reverbLevel: (typeof data.rl === 'number') ? data.rl : (data.r === 1 ? 2 : 0)
         };
         (data.a || []).forEach(function(k) { expanded.activeTracks[k] = true; });
         Object.keys(data.l || {}).forEach(function(k) {
@@ -1849,8 +2051,15 @@ function App() {
       if (Array.isArray(s) && s.length === 4) setScenes(s);
       const a = await idbGet('activeScene');
       if (typeof a === 'number') setActiveScene(a);
+      const au = await idbGet('autoScene');
+      if (typeof au === 'boolean') setAutoScene(au);
     })();
   }, []);
+
+  useEffect(function() {
+    const t = setTimeout(function() { idbSet('autoScene', autoScene); }, 300);
+    return function() { clearTimeout(t); };
+  }, [autoScene]);
 
   const saveScene = useCallback(function(index) {
     const snap = audio.snapshot();
@@ -1880,6 +2089,30 @@ function App() {
     showToast('▶ Сцена ' + 'ABCD'[index]);
   }, [scenes, audio, showToast]);
 
+  /* loadSceneSilent — без тоста, для авто-режима */
+  const loadSceneSilent = useCallback(async function(index) {
+    const s = scenes[index];
+    if (!s) return;
+    await audio.loadSnapshot(s);
+    setActiveScene(index);
+    idbSet('activeScene', index);
+  }, [scenes, audio]);
+
+  /* Авто-переключение: на первом такте каждого лупа грузим следующую непустую сцену */
+  useEffect(function() {
+    if (!audio.isPlaying || !autoScene) return;
+    const bar = audio.currentBar;
+    if (lastBarRef.current === bar) return;
+    lastBarRef.current = bar;
+    if (bar !== 0) return;
+    const filled = [0, 1, 2, 3].filter(function(i) { return !!scenes[i]; });
+    if (filled.length < 2) return;
+    const pos = filled.indexOf(activeScene);
+    const next = filled[(pos + 1) % filled.length];
+    if (next === activeScene) return;
+    loadSceneSilent(next);
+  }, [audio.isPlaying, audio.currentBar, autoScene, scenes, activeScene, loadSceneSilent]);
+
   const handleOpenSettings = useCallback(function(id, e) {
     const rect = e.currentTarget ? e.currentTarget.getBoundingClientRect() : { left: e.clientX, top: e.clientY };
     setSettingsId(id);
@@ -1887,8 +2120,12 @@ function App() {
   }, []);
 
   const togglePlay = useCallback(async function() {
-    if (audio.isPlaying) audio.stop();
-    else await audio.start();
+    if (audio.isPlaying) {
+      audio.stop();
+    } else {
+      lastBarRef.current = 0;
+      await audio.start();
+    }
   }, [audio]);
 
   const handleSceneTouchStart = function(i) {
@@ -1918,8 +2155,8 @@ function App() {
     return Object.keys(audio.activeTracks).filter(function(k) { return audio.activeTracks[k]; }).length;
   }, [audio.activeTracks]);
 
-  const handleRender = useCallback(async function(duration) {
-    return await audio.renderMixToWav(duration);
+  const handleRenderBuffer = useCallback(async function(duration) {
+    return await audio.renderMixBuffer(duration);
   }, [audio]);
 
   return html`<div class="app">
@@ -1933,7 +2170,13 @@ function App() {
         <button class=${'btn' + (audio.isPlaying ? ' btn--stop' : '')} onClick=${togglePlay}>
           ${audio.isPlaying ? '⏸ Стоп' : '▶ Играть'}
         </button>
-        <button class="btn btn--ghost" onClick=${function() { setShowRecord(true); }}>🎙️ WAV</button>
+        <button
+          class=${'btn btn--ghost' + (audio.reverbLevel > 0 ? ' active' : '')}
+          onClick=${audio.cycleReverb}
+          title="Реверберация: клик — переключить OFF / LOW / FULL">
+          ${['🔇 Reverb OFF', '🌊 Reverb LOW', '✨ Reverb FULL'][audio.reverbLevel]}
+        </button>
+        <button class="btn btn--ghost" onClick=${function() { setShowExport(true); }}>📦 Экспорт</button>
         <button class="btn btn--ghost" onClick=${function() { setShowShare(true); }}>🔗 Share</button>
         <button class="btn btn--ghost" onClick=${function() { setShowGuide(true); }}>🎓 Гид</button>
       </div>
@@ -1941,6 +2184,16 @@ function App() {
     </div>
 
     <div class="scenes">
+      <button
+        class=${'scene-auto' + (autoScene ? ' on' : '')}
+        onClick=${function() {
+          const next = !autoScene;
+          setAutoScene(next);
+          showToast(next ? '🔀 Авто-сцены: вкл' : '🔀 Авто-сцены: выкл');
+        }}
+        title="Автопереключение сцен: каждый луп (8 сек) грузится следующая непустая сцена">
+        🔀
+      </button>
       <span class="scenes__label">Сцены:</span>
       ${[0, 1, 2, 3].map(function(i) {
         const hasContent = !!scenes[i];
@@ -2013,9 +2266,14 @@ function App() {
       onToggleSolo=${audio.toggleSolo}
     />`}
 
-    ${showRecord && html`<${RecordPopup}
-      onClose=${function() { setShowRecord(false); }}
-      onRender=${handleRender}
+    ${showExport && html`<${ExportPopup}
+      onClose=${function() { setShowExport(false); }}
+      onRenderBuffer=${handleRenderBuffer}
+      exportMix=${audio.exportMix}
+      onImport=${async function(mix) {
+        await audio.importMix(mix);
+        showToast('📥 Микс импортирован');
+      }}
     />`}
 
     ${showShare && html`<${SharePopup}

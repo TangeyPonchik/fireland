@@ -2,8 +2,8 @@
 // Планировщики ниже только вычисляют список клеток; запись в мир выполняет
 // applyPlan, поэтому все изменения можно завернуть в одну транзакцию истории.
 
-import { B } from './blocks.js?v=1300e';
-import { CHUNK, HEIGHT } from './world.js?v=1300e';
+import { B } from './blocks.js?v=1310';
+import { CHUNK, HEIGHT } from './world.js?v=1310';
 
 export const SYMMETRIES = ['off', 'x', 'z', 'xz'];
 export const NEXT_SYMMETRY = { off: 'x', x: 'z', z: 'xz', xz: 'off' };

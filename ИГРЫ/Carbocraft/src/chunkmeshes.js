@@ -1,9 +1,9 @@
 // Меши чанков: сборка геометрии (с AO и светом факелов) в сцену Three.
 
 import * as THREE from 'three';
-import { CHUNK } from './world.js?v=1300e';
-import { buildChunkGeometry } from './mesher.js?v=1300e';
-import { fillLight } from './water.js?v=1300e';
+import { CHUNK } from './world.js?v=1310';
+import { buildChunkGeometry } from './mesher.js?v=1310';
+import { fillLight } from './water.js?v=1310';
 
 // Материал, который писал бы в буфер теней от прозрачных объектов, дороже
 // всего остального в кадре. Растения и решётка тени не дают намеренно.
@@ -24,7 +24,7 @@ export function chunkMeshesFor(scene, world, chunk, materials, atlas, biomeTints
   }
 
   const built = buildChunkGeometry(world, chunk, atlas, biomeTints);
-  const { opaque, transparent, plants, glass, water } = built;
+  const { opaque, transparent, plants, glass, water, lava } = built;
   const ox = chunk.cx * CHUNK, oz = chunk.cz * CHUNK;
 
   if (opaque) {
@@ -85,6 +85,16 @@ export function chunkMeshesFor(scene, world, chunk, materials, atlas, biomeTints
     chunk.waterMesh = m;
   }
 
+  if (lava) {
+    const m = new THREE.Mesh(lava, materials.lava);
+    m.position.set(ox, 0, oz);
+    m.matrixAutoUpdate = false; m.updateMatrix();
+    m.receiveShadow = true;
+    m.renderOrder = 5;
+    scene.add(m);
+    chunk.lavaMesh = m;
+  }
+
   // Свет уже залит до сборки меша (см. начало функции).
   chunk.lightDirty = false;
 
@@ -93,7 +103,7 @@ export function chunkMeshesFor(scene, world, chunk, materials, atlas, biomeTints
 }
 
 export function disposeChunkMeshes(scene, chunk) {
-  for (const key of ['mesh', 'transMesh', 'plantMesh', 'glassMesh', 'waterMesh']) {
+  for (const key of ['mesh', 'transMesh', 'plantMesh', 'glassMesh', 'waterMesh', 'lavaMesh']) {
     const m = chunk[key];
     if (m) {
       scene.remove(m);
